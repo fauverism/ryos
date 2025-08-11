@@ -33,6 +33,10 @@ import { v4 as uuidv4 } from "uuid";
 import { useAuth } from "@/hooks/useAuth";
 import { toast } from "sonner";
 import React from "react";
+import { useThemeStore } from "@/stores/useThemeStore";
+import { themes } from "@/themes";
+import { OsThemeId } from "@/themes/types";
+import { getTabStyles } from "@/utils/tabStyles";
 
 interface StoreItem {
   name: string;
@@ -254,6 +258,9 @@ export function ControlPanelsAppComponent({
     setMasterVolume: s.setMasterVolume,
     setCurrentWallpaper: s.setCurrentWallpaper,
   }));
+
+  // Theme state
+  const { current: currentTheme, setTheme } = useThemeStore();
 
   // Use auth hook
   const {
@@ -1384,15 +1391,27 @@ export function ControlPanelsAppComponent({
     performFormat();
   };
 
+  const isXpTheme = currentTheme === "xp" || currentTheme === "win98";
+  const isMacOSXTheme = currentTheme === "macosx";
+  const isSystem7Theme = currentTheme === "system7";
+  const isClassicMacTheme = isMacOSXTheme || isSystem7Theme;
+  const isWindowsLegacyTheme = isXpTheme;
+
+  const tabStyles = getTabStyles(currentTheme);
+
+  const menuBar = (
+    <ControlPanelsMenuBar
+      onClose={onClose}
+      onShowHelp={() => setIsHelpDialogOpen(true)}
+      onShowAbout={() => setIsAboutDialogOpen(true)}
+    />
+  );
+
   if (!isWindowOpen) return null;
 
   return (
     <>
-      <ControlPanelsMenuBar
-        onClose={onClose}
-        onShowHelp={() => setIsHelpDialogOpen(true)}
-        onShowAbout={() => setIsAboutDialogOpen(true)}
-      />
+      {!isXpTheme && isForeground && menuBar}
       <WindowFrame
         title="Control Panels"
         onClose={onClose}
@@ -1402,47 +1421,100 @@ export function ControlPanelsAppComponent({
         instanceId={instanceId}
         onNavigateNext={onNavigateNext}
         onNavigatePrevious={onNavigatePrevious}
+        menuBar={isXpTheme ? menuBar : undefined}
       >
-        <div className="flex flex-col h-full bg-[#E3E3E3] p-4 w-full">
+        <div
+          className={`flex flex-col h-full w-full ${
+            isWindowsLegacyTheme ? "pt-0 pb-2 px-2" : ""
+          } ${
+            isClassicMacTheme
+              ? isMacOSXTheme
+                ? "p-4 pt-2"
+                : "p-4 bg-[#E3E3E3]"
+              : ""
+          }`}
+        >
           <Tabs
             defaultValue={initialData?.defaultTab || "appearance"}
             className="w-full h-full"
           >
-            <TabsList className="flex w-full h-6 space-x-0.5 bg-[#E3E3E3] shadow-none border-b border-[#808080]">
-              <TabsTrigger
-                value="appearance"
-                className="relative flex-1 h-6 px-2 -mb-[1px] rounded-t bg-[#D4D4D4] data-[state=active]:bg-[#E3E3E3] border border-[#808080] data-[state=active]:border-b-[#E3E3E3] shadow-none! text-[16px]"
-              >
-                Appearance
-              </TabsTrigger>
-              <TabsTrigger
-                value="sound"
-                className="relative flex-1 h-6 px-2 -mb-[1px] rounded-t bg-[#D4D4D4] data-[state=active]:bg-[#E3E3E3] border border-[#808080] data-[state=active]:border-b-[#E3E3E3] shadow-none! text-[16px]"
-              >
-                Sound
-              </TabsTrigger>
-              <TabsTrigger
-                value="system"
-                className="relative flex-1 h-6 px-2 -mb-[1px] rounded-t bg-[#D4D4D4] data-[state=active]:bg-[#E3E3E3] border border-[#808080] data-[state=active]:border-b-[#E3E3E3] shadow-none! text-[16px]"
-              >
-                System
-              </TabsTrigger>
-            </TabsList>
+            {isWindowsLegacyTheme ? (
+              <TabsList asChild>
+                <menu
+                  role="tablist"
+                  className="h-7! flex justify-start! p-0 -mt-1 -mb-[2px] bg-transparent shadow-none /* Windows XP/98 tab strip */"
+                >
+                  <TabsTrigger value="appearance">Appearance</TabsTrigger>
+                  <TabsTrigger value="sound">Sound</TabsTrigger>
+                  <TabsTrigger value="system">System</TabsTrigger>
+                </menu>
+              </TabsList>
+            ) : (
+              <TabsList className={tabStyles.tabListClasses}>
+                <TabsTrigger
+                  value="appearance"
+                  className={tabStyles.tabTriggerClasses}
+                >
+                  Appearance
+                </TabsTrigger>
+                <TabsTrigger
+                  value="sound"
+                  className={tabStyles.tabTriggerClasses}
+                >
+                  Sound
+                </TabsTrigger>
+                <TabsTrigger
+                  value="system"
+                  className={tabStyles.tabTriggerClasses}
+                >
+                  System
+                </TabsTrigger>
+              </TabsList>
+            )}
 
             <TabsContent
               value="appearance"
-              className="mt-0 bg-[#E3E3E3] border border-t-0 border-[#808080] h-[calc(100%-2rem)]"
+              className={tabStyles.tabContentClasses}
             >
-              <div className="space-y-4 h-full overflow-y-auto p-4">
+              <div className="space-y-4 h-full overflow-y-auto p-4 pt-6">
+                {/* Theme Selector */}
+                <div className="flex items-center justify-between">
+                  <div className="flex flex-col gap-1">
+                    <Label>Theme</Label>
+                    <Label className="text-[11px] text-gray-600 font-geneva-12">
+                      Changes the appearance of windows, menus, and controls
+                    </Label>
+                  </div>
+                  <Select
+                    value={currentTheme}
+                    onValueChange={(value) => setTheme(value as OsThemeId)}
+                  >
+                    <SelectTrigger className="w-[160px]">
+                      <SelectValue placeholder="Select">
+                        {themes[currentTheme]?.name || "Select"}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      {Object.entries(themes).map(([id, theme]) => (
+                        <SelectItem key={id} value={id}>
+                          {theme.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div
+                  className="border-t my-4"
+                  style={tabStyles.separatorStyle}
+                />
+
                 <WallpaperPicker />
               </div>
             </TabsContent>
 
-            <TabsContent
-              value="sound"
-              className="mt-0 bg-[#E3E3E3] border border-t-0 border-[#808080] h-[calc(100%-2rem)]"
-            >
-              <div className="space-y-4 h-full overflow-y-auto p-4">
+            <TabsContent value="sound" className={tabStyles.tabContentClasses}>
+              <div className="space-y-4 h-full overflow-y-auto p-4 pt-6">
                 {/* UI Sounds toggle + volume */}
                 <div className="flex flex-col gap-1">
                   <div className="flex items-center justify-between">
@@ -1500,7 +1572,10 @@ export function ControlPanelsAppComponent({
                 </div>
 
                 {/* Volume controls separator */}
-                <hr className="border-gray-400 my-3" />
+                <hr
+                  className="my-3 border-t"
+                  style={tabStyles.separatorStyle}
+                />
 
                 {/* Vertical Volume Sliders - Mixer UI */}
                 <VolumeMixer
@@ -1529,10 +1604,7 @@ export function ControlPanelsAppComponent({
               </div>
             </TabsContent>
 
-            <TabsContent
-              value="system"
-              className="mt-0 bg-[#E3E3E3] border border-t-0 border-[#808080] h-[calc(100%-2rem)]"
-            >
+            <TabsContent value="system" className={tabStyles.tabContentClasses}>
               <div className="space-y-4 h-full overflow-y-auto p-4">
                 {/* User Account Section */}
                 <div className="space-y-2">
@@ -1603,7 +1675,7 @@ export function ControlPanelsAppComponent({
                             ryOS Account
                           </span>
                           <span className="text-[11px] text-gray-600 font-geneva-12">
-                            Login to send messages and more.
+                            Login to send messages and more
                           </span>
                         </div>
                         <Button
@@ -1618,7 +1690,10 @@ export function ControlPanelsAppComponent({
                   )}
                 </div>
 
-                <hr className="border-gray-400 my-4" />
+                <hr
+                  className="my-4 border-t"
+                  style={tabStyles.separatorStyle}
+                />
 
                 <div className="space-y-2">
                   <div className="flex gap-2">
@@ -1645,7 +1720,7 @@ export function ControlPanelsAppComponent({
                     />
                   </div>
                   <p className="text-[11px] text-gray-600 font-geneva-12">
-                    Backup or restore all app settings and files.
+                    Backup or restore all app settings and files
                   </p>
                 </div>
 
@@ -1679,7 +1754,10 @@ export function ControlPanelsAppComponent({
                   </p>
                 </div>
 
-                <hr className="border-gray-400 my-4"></hr>
+                <hr
+                  className="my-4 border-t"
+                  style={tabStyles.separatorStyle}
+                />
 
                 <div className="flex items-center justify-between">
                   <div className="flex flex-col gap-1">

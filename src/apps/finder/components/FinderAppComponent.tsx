@@ -24,6 +24,7 @@ import { useFinderStore } from "@/stores/useFinderStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { RightClickMenu, MenuItem } from "@/components/ui/right-click-menu";
 import { useLongPress } from "@/hooks/useLongPress";
+import { useThemeStore } from "@/stores/useThemeStore";
 
 // Type for Finder initial data
 interface FinderInitialData {
@@ -639,7 +640,7 @@ export function FinderAppComponent({
       name: item.name,
       isDirectory: true,
       path: item.path,
-      icon: item.icon || "/icons/folder.png",
+      icon: item.icon || "/icons/default/directory.png",
     }));
 
   // Add a new handler for rename requests
@@ -684,11 +685,11 @@ export function FinderAppComponent({
   const blankLongPressHandlers = useLongPress((e) => {
     // Check if the target is within a file item - if so, don't show blank context menu
     const target = e.target as HTMLElement;
-    const fileItem = target.closest('[data-file-item]');
+    const fileItem = target.closest("[data-file-item]");
     if (fileItem) {
       return; // Let the file item handle its own context menu
     }
-    
+
     const touch = e.touches[0];
     setContextMenuPos({ x: touch.clientX, y: touch.clientY });
     setContextMenuFile(null);
@@ -734,37 +735,44 @@ export function FinderAppComponent({
     },
   ];
 
+  const currentTheme = useThemeStore((state) => state.current);
+  const isXpTheme = currentTheme === "xp" || currentTheme === "win98";
+
+  const menuBar = (
+    <FinderMenuBar
+      onClose={onClose}
+      onShowHelp={() => setIsHelpDialogOpen(true)}
+      onShowAbout={() => setIsAboutDialogOpen(true)}
+      viewType={viewType}
+      onViewTypeChange={setViewType}
+      sortType={sortType}
+      onSortTypeChange={setSortType}
+      selectedFile={selectedFile}
+      onMoveToTrash={moveToTrash}
+      onEmptyTrash={handleEmptyTrash}
+      onRestore={handleRestore}
+      isTrashEmpty={trashItemsCount === 0}
+      isInTrash={Boolean(selectedFile?.path.startsWith("/Trash"))}
+      onNavigateBack={navigateBack}
+      onNavigateForward={navigateForward}
+      canNavigateBack={canNavigateBack()}
+      canNavigateForward={canNavigateForward()}
+      onNavigateToPath={navigateToPath}
+      onImportFile={handleImportFile}
+      onRename={handleRename}
+      onDuplicate={handleDuplicate}
+      onNewFolder={handleNewFolder}
+      canCreateFolder={canCreateFolder}
+      rootFolders={rootFolders}
+      onNewWindow={handleNewWindow}
+    />
+  );
+
   if (!isWindowOpen) return null;
 
   return (
     <>
-      <FinderMenuBar
-        onClose={onClose}
-        onShowHelp={() => setIsHelpDialogOpen(true)}
-        onShowAbout={() => setIsAboutDialogOpen(true)}
-        viewType={viewType}
-        onViewTypeChange={setViewType}
-        sortType={sortType}
-        onSortTypeChange={setSortType}
-        selectedFile={selectedFile}
-        onMoveToTrash={moveToTrash}
-        onEmptyTrash={handleEmptyTrash}
-        onRestore={handleRestore}
-        isTrashEmpty={trashItemsCount === 0}
-        isInTrash={Boolean(selectedFile?.path.startsWith("/Trash"))}
-        onNavigateBack={navigateBack}
-        onNavigateForward={navigateForward}
-        canNavigateBack={canNavigateBack()}
-        canNavigateForward={canNavigateForward()}
-        onNavigateToPath={navigateToPath}
-        onImportFile={handleImportFile}
-        onRename={handleRename}
-        onDuplicate={handleDuplicate}
-        onNewFolder={handleNewFolder}
-        canCreateFolder={canCreateFolder}
-        rootFolders={rootFolders}
-        onNewWindow={handleNewWindow}
-      />
+      {!isXpTheme && isForeground && menuBar}
       <input
         type="file"
         ref={fileInputRef}
@@ -773,8 +781,6 @@ export function FinderAppComponent({
         onChange={handleFileInputChange}
       />
       <WindowFrame
-        appId="finder"
-        instanceId={instanceId}
         title={
           currentPath === "/"
             ? "Macintosh HD"
@@ -791,12 +797,15 @@ export function FinderAppComponent({
         }
         onClose={onClose}
         isForeground={isForeground}
+        appId="finder"
         skipInitialSound={skipInitialSound}
+        instanceId={instanceId}
         onNavigateNext={onNavigateNext}
         onNavigatePrevious={onNavigatePrevious}
+        menuBar={isXpTheme ? menuBar : undefined}
       >
         <div
-          className={`flex flex-col h-full w-full bg-white relative ${
+          className={`flex flex-col h-full w-full relative ${
             isDraggingOver && currentPath === "/Documents"
               ? "after:absolute after:inset-0 after:bg-black/20"
               : ""
@@ -830,7 +839,24 @@ export function FinderAppComponent({
           onContextMenu={handleBlankContextMenu}
           {...blankLongPressHandlers}
         >
-          <div className="flex flex-col gap-1 p-1 bg-gray-100 border-b border-black">
+          <div
+            className={`flex flex-col gap-1 p-1 ${
+              isXpTheme
+                ? "border-b border-[#919b9c]"
+                : currentTheme === "macosx"
+                ? "bg-transparent"
+                : currentTheme === "system7"
+                ? "bg-gray-100 border-b border-black"
+                : "bg-gray-100 border-b border-gray-300"
+            }`}
+            style={{
+              background: isXpTheme ? "transparent" : undefined,
+              borderBottom:
+                currentTheme === "macosx"
+                  ? `var(--os-metrics-titlebar-border-width, 1px) solid var(--os-color-titlebar-border-inactive, rgba(0, 0, 0, 0.2))`
+                  : undefined,
+            }}
+          >
             <div className="flex gap-2 items-center">
               <div className="flex gap-0 items-center">
                 <Button
@@ -914,12 +940,26 @@ export function FinderAppComponent({
                     navigateToPath((e.target as HTMLInputElement).value);
                   }
                 }}
-                className="flex-1 !text-[16px]"
+                className={`flex-1 pl-2 ${
+                  isXpTheme
+                    ? "!text-[11px]"
+                    : currentTheme === "macosx"
+                    ? "!text-[12px] h-[26px]"
+                    : "!text-[16px]"
+                } `}
+                style={
+                  currentTheme === "macosx"
+                    ? {
+                        paddingTop: "2px",
+                        paddingBottom: "2px",
+                      }
+                    : undefined
+                }
                 placeholder="Enter path"
               />
             </div>
           </div>
-          <div className="flex-1 overflow-auto">
+          <div className="flex-1 overflow-auto bg-white">
             {isLoading ? (
               <div className="flex items-center justify-center h-full">
                 Loading...
@@ -945,7 +985,7 @@ export function FinderAppComponent({
               />
             )}
           </div>
-          <div className="flex items-center justify-between px-2 py-1 text-[10px] font-geneva-12 bg-gray-100 border-t border-gray-300">
+          <div className="os-status-bar os-status-bar-text flex items-center justify-between px-2 py-1 text-[10px] font-geneva-12 bg-gray-100 border-t border-gray-300">
             <span>
               {sortedFiles.length} item{sortedFiles.length !== 1 ? "s" : ""}
             </span>

@@ -15,6 +15,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { AI_MODELS } from "@/types/aiModels";
+import { useThemeStore } from "@/stores/useThemeStore";
 
 // Animated ellipsis component (copied from TerminalAppComponent)
 function AnimatedEllipsis() {
@@ -107,6 +108,9 @@ export function ChatInput({
       aiModel: s.aiModel,
     })
   );
+  const currentTheme = useThemeStore((s) => s.current);
+  const isMacTheme = currentTheme === "macosx";
+  const isXpTheme = currentTheme === "xp" || currentTheme === "win98";
 
   // Get the model display name for debug information
   const modelDisplayName = aiModel ? AI_MODELS[aiModel]?.name : null;
@@ -309,7 +313,7 @@ export function ChatInput({
             }
             onSubmit(e);
           }}
-          className="flex gap-1"
+          className={`flex ${isMacTheme ? "gap-2" : "gap-1"}`}
         >
           <AnimatePresence mode="popLayout" initial={false}>
             <motion.div
@@ -334,7 +338,9 @@ export function ChatInput({
                     ? "Type a message..."
                     : "Type or push 'space' to talk..."
                 }
-                className={`w-full border-1 border-gray-800 text-xs font-geneva-12 h-9 pr-16 backdrop-blur-lg bg-white/80 ${
+                className={`w-full border-1 border-gray-800 text-xs font-geneva-12 h-9 ${
+                  isMacTheme ? "pl-3 pr-16 rounded-full" : "pl-2 pr-16"
+                } backdrop-blur-lg bg-white/80 ${
                   isFocused ? "input--focused" : ""
                 } ${isTypingRyoMention ? "border-blue-600 bg-blue-50" : ""} ${
                   needsUsername && !isInChatRoom
@@ -374,7 +380,11 @@ export function ChatInput({
                           <button
                             type="button"
                             onClick={handleNudgeClick}
-                            className="w-[22px] h-[22px] flex items-center justify-center"
+                            className={`w-[22px] h-[22px] flex items-center justify-center ${
+                              isMacTheme
+                                ? "text-neutral-400 hover:text-neutral-800 transition-colors"
+                                : ""
+                            }`}
                             disabled={isLoading}
                             aria-label="Send a Nudge"
                           >
@@ -396,7 +406,11 @@ export function ChatInput({
                           <button
                             type="button"
                             onClick={handleMentionClick}
-                            className="w-[22px] h-[22px] flex items-center justify-center"
+                            className={`w-[22px] h-[22px] flex items-center justify-center ${
+                              isMacTheme
+                                ? "text-neutral-400 hover:text-neutral-800 transition-colors"
+                                : ""
+                            }`}
                             disabled={isLoading}
                             aria-label="Mention Ryo"
                           >
@@ -421,7 +435,11 @@ export function ChatInput({
                           onRecordingStateChange={handleRecordingStateChange}
                           isLoading={isTranscribing}
                           silenceThreshold={1200}
-                          className="w-[22px] h-[22px] flex items-center justify-center"
+                          className={`w-[22px] h-[22px] flex items-center justify-center ${
+                            isMacTheme
+                              ? "text-neutral-400 hover:text-neutral-800 transition-colors"
+                              : ""
+                          }`}
                         />
                       </div>
                     </TooltipTrigger>
@@ -447,9 +465,69 @@ export function ChatInput({
                     track(CHAT_ANALYTICS.STOP_GENERATION);
                     onStop();
                   }}
-                  className="bg-black hover:bg-black/80 text-white text-xs border-2 border-gray-800 w-9 h-9 p-0 flex items-center justify-center"
+                  className={`text-xs w-9 h-9 p-0 flex items-center justify-center ${
+                    isMacTheme ? "rounded-full" : "rounded-none"
+                  } ${
+                    isMacTheme
+                      ? "relative overflow-hidden transition-transform hover:scale-105"
+                      : isXpTheme
+                      ? "text-black"
+                      : "bg-black hover:bg-black/80 text-white border-2 border-gray-800"
+                  }`}
+                  style={
+                    isMacTheme
+                      ? {
+                          background:
+                            "linear-gradient(rgba(254, 205, 211, 0.9), rgba(252, 165, 165, 0.9))",
+                          boxShadow:
+                            "0 2px 3px rgba(0,0,0,0.2), 0 1px 1px rgba(0,0,0,0.3), inset 0 0 0 0.5px rgba(0,0,0,0.3), inset 0 1px 2px rgba(0,0,0,0.4), inset 0 2px 3px 1px rgba(254, 205, 211, 0.5)",
+                          backdropFilter: "blur(2px)",
+                        }
+                      : {}
+                  }
                 >
-                  <Square className="h-4 w-4" fill="currentColor" />
+                  {isMacTheme && (
+                    <>
+                      {/* Top shine */}
+                      <div
+                        className="pointer-events-none absolute left-1/2 -translate-x-1/2"
+                        style={{
+                          top: "2px",
+                          height: "30%",
+                          width: "calc(100% - 18px)",
+                          borderRadius: "8px 8px 4px 4px",
+                          background:
+                            "linear-gradient(rgba(255,255,255,0.9), rgba(255,255,255,0.25))",
+                          filter: "blur(0.2px)",
+                          zIndex: 2,
+                        }}
+                      />
+                      {/* Bottom glow */}
+                      <div
+                        className="pointer-events-none absolute left-1/2 -translate-x-1/2"
+                        style={{
+                          bottom: "1px",
+                          height: "38%",
+                          width: "calc(100% - 4px)",
+                          borderRadius: "4px 4px 100% 100%",
+                          background:
+                            "linear-gradient(rgba(255,255,255,0.15), rgba(255,255,255,0.55))",
+                          filter: "blur(0.3px)",
+                          zIndex: 1,
+                        }}
+                      />
+                    </>
+                  )}
+                  <Square
+                    className={`h-4 w-4 ${
+                      isMacTheme
+                        ? "text-black/70 relative z-10"
+                        : isXpTheme
+                        ? "text-black"
+                        : ""
+                    }`}
+                    fill="currentColor"
+                  />
                 </Button>
               </motion.div>
             ) : input.trim() !== "" ? (
@@ -463,10 +541,69 @@ export function ChatInput({
               >
                 <Button
                   type="submit"
-                  className="bg-black hover:bg-black/80 text-white text-xs border-2 border-gray-800 w-9 h-9 p-0 flex items-center justify-center"
+                  className={`text-xs w-9 h-9 p-0 flex items-center justify-center ${
+                    isMacTheme ? "rounded-full" : "rounded-none"
+                  } ${
+                    isMacTheme
+                      ? "relative overflow-hidden transition-transform hover:scale-105"
+                      : isXpTheme
+                      ? "text-black"
+                      : "bg-black hover:bg-black/80 text-white border-2 border-gray-800"
+                  }`}
+                  style={
+                    isMacTheme
+                      ? {
+                          background:
+                            "linear-gradient(rgba(217, 249, 157, 0.9), rgba(190, 227, 120, 0.9))",
+                          boxShadow:
+                            "0 2px 3px rgba(0,0,0,0.2), 0 1px 1px rgba(0,0,0,0.3), inset 0 0 0 0.5px rgba(0,0,0,0.3), inset 0 1px 2px rgba(0,0,0,0.4), inset 0 2px 3px 1px rgba(217, 249, 157, 0.5)",
+                          backdropFilter: "blur(2px)",
+                        }
+                      : {}
+                  }
                   disabled={isLoading}
                 >
-                  <ArrowUp className="h-6 w-6" />
+                  {isMacTheme && (
+                    <>
+                      {/* Top shine */}
+                      <div
+                        className="pointer-events-none absolute left-1/2 -translate-x-1/2"
+                        style={{
+                          top: "2px",
+                          height: "30%",
+                          width: "calc(100% - 16px)",
+                          borderRadius: "12px 12px 4px 4px",
+                          background:
+                            "linear-gradient(rgba(255,255,255,0.9), rgba(255,255,255,0.25))",
+                          filter: "blur(0.2px)",
+                          zIndex: 2,
+                        }}
+                      />
+                      {/* Bottom glow */}
+                      <div
+                        className="pointer-events-none absolute left-1/2 -translate-x-1/2"
+                        style={{
+                          bottom: "1px",
+                          height: "38%",
+                          width: "calc(100% - 4px)",
+                          borderRadius: "4px 4px 100% 100%",
+                          background:
+                            "linear-gradient(rgba(255,255,255,0.15), rgba(255,255,255,0.55))",
+                          filter: "blur(0.3px)",
+                          zIndex: 1,
+                        }}
+                      />
+                    </>
+                  )}
+                  <ArrowUp
+                    className={`h-6 w-6 ${
+                      isMacTheme
+                        ? "text-black/70 relative z-10"
+                        : isXpTheme
+                        ? "text-black"
+                        : ""
+                    }`}
+                  />
                 </Button>
               </motion.div>
             ) : null}

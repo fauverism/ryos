@@ -6,6 +6,7 @@ import {
 } from "@/types/lyrics";
 import { motion, AnimatePresence } from "framer-motion";
 import { useMemo, useRef, useState, useEffect } from "react";
+import type { CSSProperties } from "react";
 import { Converter } from "opencc-js";
 import { convert as romanize } from "hangul-romanization";
 import {
@@ -31,10 +32,18 @@ interface LyricsDisplayProps {
   isTranslating?: boolean;
   /** Optional tailwind class for text size */
   textSizeClass?: string;
+  /** Optional tailwind class for line height */
+  lineHeightClass?: string;
   /** Whether the overlay should capture pointer events */
   interactive?: boolean;
   /** Optional tailwind class to control bottom padding (e.g. "pb-24"). Defaults to "pb-5" */
   bottomPaddingClass?: string;
+  /** Optional tailwind class for spacing between lyric items */
+  gapClass?: string;
+  /** Optional font class to apply to lyric lines; defaults to Geneva */
+  fontClassName?: string;
+  /** Optional inline styles for the outer container (e.g., dynamic gap) */
+  containerStyle?: CSSProperties;
 }
 
 const ANIMATION_CONFIG = {
@@ -49,25 +58,55 @@ const ANIMATION_CONFIG = {
   },
 } as const;
 
-const LoadingState = () => (
-  <div className="absolute inset-x-0 pb-5 top-0 left-0 right-0 bottom-0 pointer-events-none flex items-end justify-center z-40">
-    <div className="text-[12px] font-geneva-12 shimmer opacity-60">
+const LoadingState = ({
+  bottomPaddingClass = "pb-5",
+  textSizeClass = "text-[12px]",
+  fontClassName = "font-geneva-12",
+}: {
+  bottomPaddingClass?: string;
+  textSizeClass?: string;
+  fontClassName?: string;
+}) => (
+  <div
+    className={`absolute inset-x-0 top-0 left-0 right-0 bottom-0 pointer-events-none flex items-end justify-center z-40 ${bottomPaddingClass}`}
+  >
+    <div className={`${textSizeClass} ${fontClassName} shimmer opacity-60`}>
       Loading lyrics…
     </div>
   </div>
 );
 
-const TranslatingState = () => (
-  <div className="absolute inset-x-0 pb-5 top-0 left-0 right-0 bottom-0 pointer-events-none flex items-end justify-center z-40">
-    <div className="text-[12px] font-geneva-12 shimmer opacity-60">
+const TranslatingState = ({
+  bottomPaddingClass = "pb-5",
+  textSizeClass = "text-[12px]",
+  fontClassName = "font-geneva-12",
+}: {
+  bottomPaddingClass?: string;
+  textSizeClass?: string;
+  fontClassName?: string;
+}) => (
+  <div
+    className={`absolute inset-x-0 top-0 left-0 right-0 bottom-0 pointer-events-none flex items-end justify-center z-40 ${bottomPaddingClass}`}
+  >
+    <div className={`${textSizeClass} ${fontClassName} shimmer opacity-60`}>
       Translating lyrics…
     </div>
   </div>
 );
 
-const ErrorState = () => (
-  <div className="absolute inset-x-0 pb-5 top-0 left-0 right-0 bottom-0 pointer-events-none flex items-end justify-center z-40">
-    <div className="text-white/70 text-[12px] font-geneva-12"></div>
+const ErrorState = ({
+  bottomPaddingClass = "pb-5",
+  textSizeClass = "text-[12px]",
+  fontClassName = "font-geneva-12",
+}: {
+  bottomPaddingClass?: string;
+  textSizeClass?: string;
+  fontClassName?: string;
+}) => (
+  <div
+    className={`absolute inset-x-0 top-0 left-0 right-0 bottom-0 pointer-events-none flex items-end justify-center z-40 ${bottomPaddingClass}`}
+  >
+    <div className={`text-white/70 ${textSizeClass} ${fontClassName}`}></div>
   </div>
 );
 
@@ -79,7 +118,7 @@ const getVariants = (
   initial: {
     opacity: 0,
     scale: 0.8,
-    filter: "blur(3px)",
+    filter: "none",
     y: 10,
     textShadow:
       "0 0 2px black, 0 0 2px black, 0 0 2px black, 0 0 0px rgba(255,255,255,0)",
@@ -99,9 +138,7 @@ const getVariants = (
       : isCurrent || position === 1 || position === -1
       ? 1
       : 0.9,
-    filter: isAlternating
-      ? "blur(0px)"
-      : `blur(${isCurrent || position === 1 || position === -1 ? 0 : 3}px)`,
+    filter: "none",
     y: 0,
     textShadow: isCurrent
       ? "0 0 8px rgba(255,255,255,0.9), 0 0 2px black, 0 0 2px black, 0 0 2px black"
@@ -110,7 +147,7 @@ const getVariants = (
   exit: {
     opacity: 0,
     scale: 0.9,
-    filter: "blur(5px)",
+    filter: "none",
     y: -10,
     textShadow:
       "0 0 2px black, 0 0 2px black, 0 0 2px black, 0 0 0px rgba(255,255,255,0)",
@@ -130,8 +167,12 @@ export function LyricsDisplay({
   onAdjustOffset,
   isTranslating = false,
   textSizeClass = "text-[12px]",
+  lineHeightClass = "leading-[1.1]",
   interactive = true,
   bottomPaddingClass = "pb-5",
+  gapClass = "gap-2",
+  fontClassName = "font-geneva-12",
+  containerStyle,
 }: LyricsDisplayProps) {
   const chineseConverter = useMemo(
     () => Converter({ from: "cn", to: "tw" }),
@@ -292,17 +333,48 @@ export function LyricsDisplay({
   };
 
   if (!visible) return null;
-  if (isLoading) return <LoadingState />;
-  if (isTranslating) return <TranslatingState />;
-  if (error) return <ErrorState />;
-  if (!lines.length && !isLoading && !isTranslating) return <ErrorState />;
+  if (isLoading)
+    return (
+      <LoadingState
+        bottomPaddingClass={bottomPaddingClass}
+        textSizeClass={textSizeClass}
+        fontClassName={fontClassName}
+      />
+    );
+  if (isTranslating)
+    return (
+      <TranslatingState
+        bottomPaddingClass={bottomPaddingClass}
+        textSizeClass={textSizeClass}
+        fontClassName={fontClassName}
+      />
+    );
+  if (error)
+    return (
+      <ErrorState
+        bottomPaddingClass={bottomPaddingClass}
+        textSizeClass={textSizeClass}
+        fontClassName={fontClassName}
+      />
+    );
+  if (!lines.length && !isLoading && !isTranslating)
+    return (
+      <ErrorState
+        bottomPaddingClass={bottomPaddingClass}
+        textSizeClass={textSizeClass}
+        fontClassName={fontClassName}
+      />
+    );
 
   return (
     <motion.div
       layout={alignment === LyricsAlignment.Alternating}
       transition={ANIMATION_CONFIG.spring}
-      className={`absolute inset-x-0 mx-auto top-0 left-0 right-0 bottom-0 w-full h-full overflow-hidden flex flex-col items-center justify-end gap-2 z-40 select-none px-0 ${bottomPaddingClass}`}
-      style={{ pointerEvents: interactive ? "auto" : "none" }}
+      className={`absolute inset-x-0 mx-auto top-0 left-0 right-0 bottom-0 w-full h-full overflow-hidden flex flex-col items-center justify-end ${gapClass} z-40 select-none px-0 ${bottomPaddingClass}`}
+      style={{
+        ...(containerStyle || {}),
+        pointerEvents: interactive ? "auto" : "none",
+      }}
       onWheel={handleWheel}
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
@@ -347,7 +419,7 @@ export function LyricsDisplay({
               exit="exit"
               variants={variants}
               transition={dynamicTransition}
-              className={`px-2 md:px-6 ${textSizeClass} font-geneva-12 leading-[1.1] whitespace-pre-wrap break-words max-w-full text-white`}
+              className={`px-2 md:px-6 ${textSizeClass} ${fontClassName} ${lineHeightClass} whitespace-pre-wrap break-words max-w-full text-white`}
               style={{
                 textAlign: lineTextAlign as CanvasTextAlign,
                 width: "100%",

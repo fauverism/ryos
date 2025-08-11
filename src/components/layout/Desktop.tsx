@@ -8,6 +8,7 @@ import { useWallpaper } from "@/hooks/useWallpaper";
 import { RightClickMenu, MenuItem } from "@/components/ui/right-click-menu";
 import { SortType } from "@/apps/finder/components/FinderMenuBar";
 import { useLongPress } from "@/hooks/useLongPress";
+import { useThemeStore } from "@/stores/useThemeStore";
 
 interface DesktopStyles {
   backgroundImage?: string;
@@ -41,16 +42,20 @@ export function Desktop({
   } | null>(null);
   const [contextMenuAppId, setContextMenuAppId] = useState<string | null>(null);
 
+  // Get current theme for layout adjustments
+  const currentTheme = useThemeStore((state) => state.current);
+  const isXpTheme = currentTheme === "xp" || currentTheme === "win98";
+
   // ------------------ Mobile long-press support ------------------
   // Show the desktop context menu after the user holds for 500 ms.
   const longPressHandlers = useLongPress((e) => {
     // Check if the target is within an icon - if so, don't show desktop context menu
     const target = e.target as HTMLElement;
-    const iconContainer = target.closest('[data-desktop-icon]');
+    const iconContainer = target.closest("[data-desktop-icon]");
     if (iconContainer) {
       return; // Let the icon handle its own context menu
     }
-    
+
     const touch = e.touches[0];
     setContextMenuPos({ x: touch.clientX, y: touch.clientY });
     setContextMenuAppId(null);
@@ -263,18 +268,44 @@ export function Desktop({
           display: isVideoWallpaper ? "block" : "none",
         }}
       />
-      <div className="pt-8 p-4 flex flex-col items-end h-[calc(100%-2rem)] relative z-[1]">
-        <div className="flex flex-col flex-wrap-reverse justify-start gap-1 content-start h-full">
+      <div
+        className={`flex flex-col relative z-[1] ${
+          isXpTheme
+            ? "items-start pt-2 pr-2 pl-1 pb-0" // Reserve space via height, not padding, to avoid clipping
+            : "items-end pt-8 h-[calc(100%-2rem)] p-4" // Account for top menubar - keep right alignment for other themes
+        }`}
+        style={
+          isXpTheme
+            ? {
+                // Exclude menubar, safe area, and an extra visual buffer to prevent clipping
+                height:
+                  "calc(100% - (30px + var(--sat-safe-area-bottom) + 48px))",
+                paddingBottom: 0,
+              }
+            : undefined
+        }
+      >
+        <div
+          className={
+            isXpTheme
+              ? "flex flex-col flex-wrap justify-start content-start h-full gap-y-2 gap-x-px"
+              : "flex flex-col flex-wrap-reverse justify-start content-start h-full gap-y-2 gap-x-px"
+          }
+        >
           <FileIcon
-            name="Macintosh HD"
+            name={isXpTheme ? "My Computer" : "Macintosh HD"}
             isDirectory={true}
-            icon="/icons/disk.png"
+            icon={
+              isXpTheme ? "/icons/default/pc.png" : "/icons/default/disk.png"
+            }
             onClick={(e) => {
               e.stopPropagation();
               setSelectedAppId("macintosh-hd");
             }}
             onDoubleClick={handleFinderOpen}
-            onContextMenu={(e: React.MouseEvent<HTMLDivElement>) => handleIconContextMenu("macintosh-hd", e)}
+            onContextMenu={(e: React.MouseEvent<HTMLDivElement>) =>
+              handleIconContextMenu("macintosh-hd", e)
+            }
             isSelected={selectedAppId === "macintosh-hd"}
             size="large"
           />
@@ -283,14 +314,20 @@ export function Desktop({
               key={app.id}
               name={app.name}
               isDirectory={false}
-              icon={getAppIconPath(app.id)}
+              icon={
+                isXpTheme && app.id === "pc"
+                  ? `/icons/${currentTheme}/games.png`
+                  : getAppIconPath(app.id)
+              }
               onClick={(e) => handleIconClick(app.id, e)}
               onDoubleClick={(e) => {
                 e.stopPropagation();
                 toggleApp(app.id);
                 setSelectedAppId(null);
               }}
-              onContextMenu={(e: React.MouseEvent<HTMLDivElement>) => handleIconContextMenu(app.id, e)}
+              onContextMenu={(e: React.MouseEvent<HTMLDivElement>) =>
+                handleIconContextMenu(app.id, e)
+              }
               isSelected={selectedAppId === app.id}
               size="large"
             />

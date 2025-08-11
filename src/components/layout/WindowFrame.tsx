@@ -5,11 +5,15 @@ import { useSound, Sounds } from "@/hooks/useSound";
 import { useVibration } from "@/hooks/useVibration";
 import { useEffect, useState, useCallback, useRef } from "react";
 import { cn } from "@/lib/utils";
-import { getWindowConfig } from "@/config/appRegistry";
+import { getWindowConfig, getAppIconPath } from "@/config/appRegistry";
 import { useSwipeNavigation } from "@/hooks/useSwipeNavigation";
 import { AppId } from "@/config/appIds";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { useIsPhone } from "@/hooks/useIsPhone";
 import { useAppStoreShallow } from "@/stores/helpers";
+import { useThemeStore } from "@/stores/useThemeStore";
+import { getTheme } from "@/themes";
+import { ThemedIcon } from "@/components/shared/ThemedIcon";
 
 interface WindowFrameProps {
   children: React.ReactNode;
@@ -32,6 +36,7 @@ interface WindowFrameProps {
   onNavigatePrevious?: () => void;
   // Close interception support
   interceptClose?: boolean;
+  menuBar?: React.ReactNode; // Add menuBar prop
 }
 
 export function WindowFrame({
@@ -48,6 +53,7 @@ export function WindowFrame({
   onNavigateNext,
   onNavigatePrevious,
   interceptClose = false,
+  menuBar, // Add menuBar to destructured props
 }: WindowFrameProps) {
   const config = getWindowConfig(appId);
   const defaultConstraints = {
@@ -91,6 +97,7 @@ export function WindowFrame({
   const [isMaximized, setIsMaximized] = useState(false);
   const isClosingRef = useRef(false);
   const isMobile = useIsMobile();
+  const isPhone = useIsPhone();
   const lastTapTimeRef = useRef<number>(0);
   const doubleTapTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const isProcessingTapRef = useRef(false);
@@ -98,7 +105,22 @@ export function WindowFrame({
   // Keep track of window size before maximizing to restore it later
   const previousSizeRef = useRef({ width: 0, height: 0 });
 
-  // Setup swipe navigation for mobile
+  // Get current theme
+  const currentTheme = useThemeStore((state) => state.current);
+  const isXpTheme = currentTheme === "xp" || currentTheme === "win98";
+  const theme = getTheme(currentTheme);
+  // Treat all macOS windows as using a transparent outer background so titlebar/content can be styled separately
+  const effectiveTransparentBackground =
+    currentTheme === "macosx" ? true : transparentBackground;
+
+  // Theme-aware z-index for resizer layer:
+  // - macOSX: above titlebar (no controls in top-right)
+  // - XP/Win98: below titlebar controls (avoid occluding close button)
+  // - Others: default above content
+  const resizerZIndexClass =
+    currentTheme === "macosx" ? "z-[60]" : isXpTheme ? "z-40" : "z-50";
+
+  // Setup swipe navigation for phones only
   const {
     handleTouchStart,
     handleTouchMove,
@@ -107,7 +129,7 @@ export function WindowFrame({
     swipeDirection,
   } = useSwipeNavigation({
     currentAppId: appId as AppId,
-    isActive: isMobile && isForeground,
+    isActive: isPhone && isForeground,
     onSwipeLeft: () => {
       playWindowMoveStop();
       vibrateSwap();
@@ -213,13 +235,30 @@ export function WindowFrame({
     getSafeAreaBottomInset,
   } = useWindowManager({ appId, instanceId });
 
+  // Centralized insets per theme
+  const computeInsets = useCallback(() => {
+    const safe = getSafeAreaBottomInset();
+    const menuBarHeight =
+      currentTheme === "system7" ? 30 : currentTheme === "macosx" ? 25 : 0;
+    const taskbarHeight = isXpTheme ? 30 : 0;
+    const topInset = menuBarHeight;
+    const bottomInset = taskbarHeight + safe;
+    return {
+      menuBarHeight,
+      taskbarHeight,
+      safeAreaBottom: safe,
+      topInset,
+      bottomInset,
+    };
+  }, [currentTheme, isXpTheme, getSafeAreaBottomInset]);
+
   // No longer track maximized state based on window dimensions
   useEffect(() => {
-    const menuBarHeight = 30;
-    const maxPossibleHeight = window.innerHeight - menuBarHeight;
+    const { topInset, bottomInset } = computeInsets();
+    const maxPossibleHeight = window.innerHeight - topInset - bottomInset;
     // Consider window at full height if it's within 5px of max height (to account for rounding)
     setIsFullHeight(Math.abs(windowSize.height - maxPossibleHeight) < 5);
-  }, [windowSize.height]);
+  }, [windowSize.height, computeInsets]);
 
   const handleMouseDownWithForeground = (
     e: React.MouseEvent<HTMLElement> | React.TouchEvent<HTMLElement>
@@ -246,6 +285,16 @@ export function WindowFrame({
         bringToForeground(appId);
       }
     }
+  };
+
+  // Guard: avoid maximizing when the event originates from titlebar control areas
+  const isFromTitlebarControls = (target: EventTarget | null) => {
+    const el = target as HTMLElement | null;
+    if (!el) return false;
+    if (el.closest("[data-titlebar-controls]")) return true;
+    if (el.closest(".title-bar-controls")) return true; // XP/98
+    if (el.closest('button,[role="button"]')) return true;
+    return false;
   };
 
   // This function only maximizes height (for bottom resize handle)
@@ -280,10 +329,8 @@ export function WindowFrame({
 
       // Set to full height
       setIsFullHeight(true);
-      const menuBarHeight = 30;
-      const safeAreaBottom = getSafeAreaBottomInset();
-      const maxPossibleHeight =
-        window.innerHeight - menuBarHeight - safeAreaBottom;
+      const { topInset, bottomInset } = computeInsets();
+      const maxPossibleHeight = window.innerHeight - topInset - bottomInset;
       const maxHeight = mergedConstraints.maxHeight
         ? typeof mergedConstraints.maxHeight === "string"
           ? parseInt(mergedConstraints.maxHeight)
@@ -296,7 +343,7 @@ export function WindowFrame({
       };
       const newPosition = {
         ...windowPosition,
-        y: menuBarHeight,
+        y: topInset,
       };
       setWindowSize(newSize);
       setWindowPosition(newPosition);
@@ -375,10 +422,8 @@ export function WindowFrame({
         };
 
         // Set to full width and height
-        const menuBarHeight = 30;
-        const safeAreaBottom = getSafeAreaBottomInset();
-        const maxPossibleHeight =
-          window.innerHeight - menuBarHeight - safeAreaBottom;
+        const { topInset, bottomInset } = computeInsets();
+        const maxPossibleHeight = window.innerHeight - topInset - bottomInset;
         const maxHeight = mergedConstraints.maxHeight
           ? typeof mergedConstraints.maxHeight === "string"
             ? parseInt(mergedConstraints.maxHeight)
@@ -404,7 +449,7 @@ export function WindowFrame({
 
         const newPosition = {
           x: window.innerWidth >= 768 ? (window.innerWidth - newWidth) / 2 : 0,
-          y: menuBarHeight,
+          y: topInset,
         };
 
         setWindowSize(newSize);
@@ -492,7 +537,7 @@ export function WindowFrame({
 
   // Calculate dynamic style for swipe animation feedback
   const getSwipeStyle = () => {
-    if (!isMobile || !isSwiping || !swipeDirection) {
+    if (!isPhone || !isSwiping || !swipeDirection) {
       return {};
     }
 
@@ -507,7 +552,7 @@ export function WindowFrame({
   return (
     <div
       className={cn(
-        "absolute p-2 md:p-0 w-full h-full md:mt-0 select-none",
+        "absolute p-2 md:p-0 w-full md:h-full md:mt-0 select-none",
         "transition-all duration-200 ease-in-out",
         isInitialMount && "animate-in fade-in-0 zoom-in-95 duration-200",
         isShaking && "animate-shake",
@@ -542,16 +587,26 @@ export function WindowFrame({
     >
       <div className="relative w-full h-full">
         {/* Resize handles - positioned outside main content */}
-        <div className="absolute -top-2 -left-2 -right-2 -bottom-2 pointer-events-none z-50 select-none">
+        <div
+          className={cn(
+            "absolute -top-2 -left-2 -right-2 -bottom-2 pointer-events-none select-none",
+            resizerZIndexClass
+          )}
+        >
           {/* Top resize handle */}
           <div
             className={cn(
-              "absolute left-1 right-0 cursor-n-resize pointer-events-auto transition-[top,height] select-none resize-handle",
+              "absolute cursor-n-resize pointer-events-auto transition-[top,height] select-none resize-handle",
+              "left-1 right-0", // Full width for all cases
               debugMode && "bg-red-500/50",
               resizeType?.includes("n")
                 ? "top-[-100px] h-[200px]"
                 : isMobile
-                ? "top-0 h-8"
+                ? isXpTheme
+                  ? "top-0 h-4" // Start from top but be shorter for XP/98 themes
+                  : currentTheme === "macosx"
+                  ? "top-1 h-2" // Extend above window for macOS to avoid traffic lights
+                  : "top-0 h-8"
                 : "top-1 h-2"
             )}
             onMouseDown={(e) =>
@@ -566,7 +621,7 @@ export function WindowFrame({
           {/* Bottom resize handle */}
           <div
             className={cn(
-              "absolute left-0 right-0 cursor-s-resize pointer-events-auto transition-[bottom,height] select-none resize-handle",
+              "absolute left-1 right-1 cursor-s-resize pointer-events-auto transition-[bottom,height] select-none resize-handle",
               debugMode && "bg-red-500/50",
               resizeType?.includes("s")
                 ? "bottom-[-100px] h-[200px]"
@@ -674,80 +729,488 @@ export function WindowFrame({
 
         <div
           className={cn(
-            "w-full h-full flex flex-col border-[2px] border-black rounded-lg overflow-hidden",
-            !transparentBackground && "bg-system7-window-bg",
-            isForeground ? "shadow-[2px_2px_0px_0px_rgba(0,0,0,0.5)]" : ""
+            isXpTheme
+              ? "window flex flex-col h-full" // Use xp.css window class with flex layout
+              : "window w-full h-full flex flex-col border-[length:var(--os-metrics-border-width)] border-os-window rounded-os overflow-hidden",
+            !effectiveTransparentBackground && !isXpTheme && "bg-os-window-bg",
+            !isXpTheme && (currentTheme !== "system7" || isForeground)
+              ? "shadow-os-window"
+              : "",
+            isForeground ? "is-foreground" : ""
           )}
-          style={getSwipeStyle()}
+          style={{
+            ...(!isXpTheme ? getSwipeStyle() : undefined),
+          }}
         >
           {/* Title bar */}
+          {isXpTheme ? (
+            // XP/98 theme title bar structure
+            <div
+              className={cn(
+                "title-bar relative z-50",
+                !isForeground && "inactive" // Add inactive class when not in foreground
+              )}
+              style={{
+                ...(currentTheme === "xp" ? { minHeight: "30px" } : undefined),
+                ...(!isForeground
+                  ? {
+                      background: theme.colors.titleBar.inactiveBg,
+                    }
+                  : undefined),
+              }}
+              onMouseDown={handleMouseDownWithForeground}
+              onDoubleClick={(e) => {
+                if (isFromTitlebarControls(e.target)) return;
+                handleFullMaximize(e);
+              }}
+              onTouchStart={(e: React.TouchEvent<HTMLElement>) => {
+                if (isFromTitlebarControls(e.target)) {
+                  e.stopPropagation();
+                  return;
+                }
+                handleTitleBarTap(e);
+                handleMouseDownWithForeground(e);
+                if (isPhone) {
+                  handleTouchStart(e);
+                }
+              }}
+              onTouchMove={(e: React.TouchEvent<HTMLElement>) => {
+                if (isPhone) {
+                  handleTouchMove(e);
+                }
+              }}
+              onTouchEnd={() => {
+                if (isPhone) {
+                  handleTouchEnd();
+                }
+              }}
+            >
+              <div
+                className={cn(
+                  "title-bar-text",
+                  !isForeground && "inactive" // Add inactive class for text too
+                )}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  ...(!isForeground
+                    ? {
+                        color: theme.colors.titleBar.inactiveText,
+                      }
+                    : {}),
+                }}
+                onTouchMove={(e) => e.preventDefault()}
+              >
+                <ThemedIcon
+                  name={getAppIconPath(appId)}
+                  alt={title}
+                  className="w-4 h-4 mr-1 [image-rendering:pixelated]"
+                  style={{
+                    filter: !isForeground ? "grayscale(100%)" : "none",
+                  }}
+                />
+                {title}
+              </div>
+              <div className="title-bar-controls" data-titlebar-controls>
+                <button
+                  aria-label="Minimize"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    // Minimize functionality could be added here
+                  }}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onTouchStart={(e) => e.stopPropagation()}
+                />
+                <button
+                  aria-label="Maximize"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleFullMaximize(e);
+                  }}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onTouchStart={(e) => e.stopPropagation()}
+                />
+                <button
+                  aria-label="Close"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleClose();
+                  }}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onTouchStart={(e) => e.stopPropagation()}
+                />
+              </div>
+            </div>
+          ) : currentTheme === "macosx" ? (
+            // Mac OS X theme title bar with traffic light buttons
+            <div
+              className={cn(
+                "title-bar flex items-center shrink-0 h-6 min-h-[1.25rem] mx-0 mb-0 px-[0.1rem] py-[0.1rem] select-none cursor-move user-select-none z-50 draggable-area",
+                effectiveTransparentBackground && "mt-0"
+              )}
+              style={{
+                borderRadius: "8px 8px 0px 0px",
+                ...(isForeground
+                  ? {
+                      backgroundColor: "var(--os-color-window-bg)",
+                      backgroundImage:
+                        "var(--os-pinstripe-titlebar), var(--os-pinstripe-window)",
+                    }
+                  : {
+                      backgroundColor: "rgba(255, 255, 255, 0.6)",
+                      backgroundImage: "var(--os-pinstripe-window)",
+                      opacity: "0.85",
+                    }),
+                borderBottom: `1px solid ${
+                  isForeground
+                    ? theme.colors.titleBar.borderBottom ||
+                      theme.colors.titleBar.border ||
+                      "rgba(0, 0, 0, 0.1)"
+                    : theme.colors.titleBar.borderInactive ||
+                      "rgba(0, 0, 0, 0.05)"
+                }`,
+              }}
+              onMouseDown={handleMouseDownWithForeground}
+              onDoubleClick={(e) => {
+                if (isFromTitlebarControls(e.target)) return;
+                handleFullMaximize(e);
+              }}
+              onTouchStart={(e: React.TouchEvent<HTMLElement>) => {
+                if (isFromTitlebarControls(e.target)) {
+                  e.stopPropagation();
+                  return;
+                }
+                handleTitleBarTap(e);
+                handleMouseDownWithForeground(e);
+                if (isPhone) {
+                  handleTouchStart(e);
+                }
+              }}
+              onTouchMove={(e: React.TouchEvent<HTMLElement>) => {
+                if (isPhone) {
+                  handleTouchMove(e);
+                }
+              }}
+              onTouchEnd={() => {
+                if (isPhone) {
+                  handleTouchEnd();
+                }
+              }}
+            >
+              {/* Traffic Light Buttons */}
+              <div
+                className="flex items-center gap-2 ml-1.5 relative"
+                data-titlebar-controls
+              >
+                {/* Close Button (Red) */}
+                <div
+                  className="relative"
+                  style={{ width: "13px", height: "13px" }}
+                >
+                  <div
+                    aria-hidden="true"
+                    className="rounded-full relative overflow-hidden cursor-default outline-none box-border"
+                    style={{
+                      width: "13px",
+                      height: "13px",
+                      background: isForeground
+                        ? "linear-gradient(rgb(193, 58, 45), rgb(205, 73, 52))"
+                        : "linear-gradient(rgba(160, 160, 160, 0.625), rgba(255, 255, 255, 0.625))",
+                      boxShadow: isForeground
+                        ? "rgba(0, 0, 0, 0.5) 0px 2px 4px, rgba(0, 0, 0, 0.4) 0px 1px 2px, rgba(225, 70, 64, 0.5) 0px 1px 1px, rgba(0, 0, 0, 0.3) 0px 0px 0px 0.5px inset, rgba(150, 40, 30, 0.8) 0px 1px 3px inset, rgba(225, 70, 64, 0.75) 0px 2px 3px 1px inset"
+                        : "0 2px 3px rgba(0, 0, 0, 0.2), 0 1px 1px rgba(0, 0, 0, 0.3), inset 0 0 0 0.5px rgba(0, 0, 0, 0.3), inset 0 1px 2px rgba(0, 0, 0, 0.4), inset 0 2px 3px 1px #bbbbbb",
+                    }}
+                  >
+                    {/* Top shine */}
+                    <div
+                      className="absolute left-1/2 transform -translate-x-1/2 pointer-events-none"
+                      style={{
+                        height: "28%",
+                        background:
+                          "linear-gradient(rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0.3))",
+                        width: "calc(100% - 6px)",
+                        borderRadius: "6px 6px 0 0",
+                        top: "1px",
+                        filter: "blur(0.2px)",
+                        zIndex: 2,
+                      }}
+                    />
+                    {/* Bottom glow */}
+                    <div
+                      className="absolute left-1/2 transform -translate-x-1/2 pointer-events-none"
+                      style={{
+                        height: "33%",
+                        background:
+                          "linear-gradient(rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.5))",
+                        width: "calc(100% - 3px)",
+                        borderRadius: "0 0 6px 6px",
+                        bottom: "1px",
+                        filter: "blur(0.3px)",
+                      }}
+                    />
+                  </div>
+                  <button
+                    aria-label="Close"
+                    className={cn(
+                      "absolute -inset-2 z-10 rounded-none outline-none cursor-default",
+                      debugMode ? "bg-red-500/50" : "opacity-0"
+                    )}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleClose();
+                    }}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onTouchStart={(e) => e.stopPropagation()}
+                  />
+                </div>
+
+                {/* Minimize Button (Yellow) */}
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    // Minimize functionality could be added here
+                  }}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onTouchStart={(e) => e.stopPropagation()}
+                  className="rounded-full relative overflow-hidden cursor-default outline-none box-border"
+                  style={{
+                    width: "13px",
+                    height: "13px",
+                    background: isForeground
+                      ? "linear-gradient(rgb(202, 130, 13), rgb(253, 253, 149))"
+                      : "linear-gradient(rgba(160, 160, 160, 0.625), rgba(255, 255, 255, 0.625))",
+                    boxShadow: isForeground
+                      ? "rgba(0, 0, 0, 0.5) 0px 2px 4px, rgba(0, 0, 0, 0.4) 0px 1px 2px, rgba(223, 161, 35, 0.5) 0px 1px 1px, rgba(0, 0, 0, 0.3) 0px 0px 0px 0.5px inset, rgb(155, 78, 21) 0px 1px 3px inset, rgb(241, 157, 20) 0px 2px 3px 1px inset"
+                      : "0 2px 3px rgba(0, 0, 0, 0.2), 0 1px 1px rgba(0, 0, 0, 0.3), inset 0 0 0 0.5px rgba(0, 0, 0, 0.3), inset 0 1px 2px rgba(0, 0, 0, 0.4), inset 0 2px 3px 1px #bbbbbb",
+                  }}
+                  aria-label="Minimize"
+                >
+                  {/* Top shine */}
+                  <div
+                    className="absolute left-1/2 transform -translate-x-1/2 pointer-events-none"
+                    style={{
+                      height: "28%",
+                      background:
+                        "linear-gradient(rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0.3))",
+                      width: "calc(100% - 6px)",
+                      borderRadius: "6px 6px 0 0",
+                      top: "1px",
+                      filter: "blur(0.2px)",
+                      zIndex: 2,
+                    }}
+                  />
+                  {/* Bottom glow */}
+                  <div
+                    className="absolute left-1/2 transform -translate-x-1/2 pointer-events-none"
+                    style={{
+                      height: "33%",
+                      background:
+                        "linear-gradient(rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.5))",
+                      width: "calc(100% - 3px)",
+                      borderRadius: "0 0 6px 6px",
+                      bottom: "1px",
+                      filter: "blur(0.3px)",
+                    }}
+                  />
+                </button>
+
+                {/* Maximize Button (Green) */}
+                <div
+                  className="relative"
+                  style={{ width: "13px", height: "13px" }}
+                >
+                  <div
+                    aria-hidden="true"
+                    className="rounded-full relative overflow-hidden cursor-default outline-none box-border"
+                    style={{
+                      width: "13px",
+                      height: "13px",
+                      background: isForeground
+                        ? "linear-gradient(rgb(111, 174, 58), rgb(138, 192, 50))"
+                        : "linear-gradient(rgba(160, 160, 160, 0.625), rgba(255, 255, 255, 0.625))",
+                      boxShadow: isForeground
+                        ? "rgba(0, 0, 0, 0.5) 0px 2px 4px, rgba(0, 0, 0, 0.4) 0px 1px 2px, rgb(59, 173, 29, 0.5) 0px 1px 1px, rgba(0, 0, 0, 0.3) 0px 0px 0px 0.5px inset, rgb(53, 91, 17) 0px 1px 3px inset, rgb(98, 187, 19) 0px 2px 3px 1px inset"
+                        : "0 2px 3px rgba(0, 0, 0, 0.2), 0 1px 1px rgba(0, 0, 0, 0.3), inset 0 0 0 0.5px rgba(0, 0, 0, 0.3), inset 0 1px 2px rgba(0, 0, 0, 0.4), inset 0 2px 3px 1px #bbbbbb",
+                    }}
+                  >
+                    {/* Top shine */}
+                    <div
+                      className="absolute left-1/2 transform -translate-x-1/2 pointer-events-none"
+                      style={{
+                        height: "28%",
+                        background:
+                          "linear-gradient(rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0.3))",
+                        width: "calc(100% - 6px)",
+                        borderRadius: "6px 6px 0 0",
+                        top: "1px",
+                        filter: "blur(0.2px)",
+                        zIndex: 2,
+                      }}
+                    />
+                    {/* Bottom glow */}
+                    <div
+                      className="absolute left-1/2 transform -translate-x-1/2 pointer-events-none"
+                      style={{
+                        height: "33%",
+                        background:
+                          "linear-gradient(rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.5))",
+                        width: "calc(100% - 3px)",
+                        borderRadius: "0 0 6px 6px",
+                        bottom: "1px",
+                        filter: "blur(0.3px)",
+                      }}
+                    />
+                  </div>
+                  <button
+                    aria-label="Maximize"
+                    className={cn(
+                      "absolute -inset-2 z-10 rounded-none outline-none cursor-default",
+                      debugMode ? "bg-red-500/50" : "opacity-0"
+                    )}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleFullMaximize(e);
+                    }}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onTouchStart={(e) => e.stopPropagation()}
+                  />
+                </div>
+              </div>
+
+              {/* Title - removed white background */}
+              <span
+                className={cn(
+                  "select-none mx-auto px-2 py-0 h-full flex items-center whitespace-nowrap overflow-hidden text-ellipsis max-w-[80%] text-[13px]",
+                  isForeground
+                    ? "text-os-titlebar-active-text"
+                    : "text-os-titlebar-inactive-text"
+                )}
+                style={{
+                  textShadow: isForeground
+                    ? "0 2px 3px rgba(0, 0, 0, 0.25)"
+                    : "none",
+                  fontWeight: 500,
+                }}
+                onTouchMove={(e) => e.preventDefault()}
+              >
+                <span className="truncate">{title}</span>
+              </span>
+
+              {/* Spacer to balance the traffic lights */}
+              <div className="mr-2 w-12 h-4" />
+            </div>
+          ) : (
+            // Original Mac theme title bar (for System 7)
+            <div
+              className={cn(
+                "flex items-center shrink-0 h-os-titlebar min-h-[1.5rem] mx-0 my-[0.1rem] mb-0 px-[0.1rem] py-[0.2rem] select-none cursor-move border-b-[1.5px] user-select-none z-50 draggable-area",
+                transparentBackground && "mt-0",
+                isForeground
+                  ? transparentBackground
+                    ? "bg-white/70 backdrop-blur-sm border-b-os-window"
+                    : "bg-os-titlebar-active-bg bg-os-titlebar-pattern bg-clip-content bg-[length:6.6666666667%_13.3333333333%] border-b-os-window"
+                  : transparentBackground
+                  ? "bg-white/20 backdrop-blur-sm border-b-os-window"
+                  : "bg-os-titlebar-inactive-bg border-b-gray-400"
+              )}
+              onMouseDown={handleMouseDownWithForeground}
+              onDoubleClick={(e) => {
+                if (isFromTitlebarControls(e.target)) return;
+                handleFullMaximize(e);
+              }}
+              onTouchStart={(e: React.TouchEvent<HTMLElement>) => {
+                if (isFromTitlebarControls(e.target)) {
+                  e.stopPropagation();
+                  return;
+                }
+                handleTitleBarTap(e);
+                handleMouseDownWithForeground(e);
+                if (isPhone) {
+                  handleTouchStart(e);
+                }
+              }}
+              onTouchMove={(e: React.TouchEvent<HTMLElement>) => {
+                if (isPhone) {
+                  handleTouchMove(e);
+                }
+              }}
+              onTouchEnd={() => {
+                if (isPhone) {
+                  handleTouchEnd();
+                }
+              }}
+            >
+              <div
+                onClick={handleClose}
+                onMouseDown={(e) => e.stopPropagation()}
+                onTouchStart={(e) => e.stopPropagation()}
+                className="relative ml-2 w-4 h-4 cursor-default select-none"
+                data-titlebar-controls
+              >
+                <div className="absolute inset-0 -m-2" />{" "}
+                {/* Larger click area */}
+                <div
+                  className={`w-4 h-4 ${
+                    !transparentBackground &&
+                    "bg-os-button-face shadow-[0_0_0_1px_var(--os-color-button-face)]"
+                  } border-2 border-os-window hover:bg-gray-200 active:bg-gray-300 flex items-center justify-center ${
+                    !isForeground && "invisible"
+                  }`}
+                />
+              </div>
+              <span
+                className={cn(
+                  "select-none mx-auto px-2 py-0 h-full flex items-center whitespace-nowrap overflow-hidden text-ellipsis max-w-[80%]",
+                  !transparentBackground && "bg-os-button-face",
+                  isForeground
+                    ? "text-os-titlebar-active-text"
+                    : "text-os-titlebar-inactive-text"
+                )}
+                onTouchMove={(e) => e.preventDefault()}
+              >
+                <span className="truncate">{title}</span>
+              </span>
+              <div className="mr-2 w-4 h-4" />
+            </div>
+          )}
+
+          {/* For XP/98 themes, render the menuBar inside the window */}
+          {isXpTheme && menuBar && (
+            <div
+              className="menubar-container"
+              style={{
+                background: "var(--button-face)",
+                borderBottom: "1px solid var(--button-shadow)",
+              }}
+            >
+              {menuBar}
+            </div>
+          )}
+
+          {/* Window content */}
           <div
             className={cn(
-              "flex items-center shrink-0 h-6 min-h-6 mx-0 my-[0.1rem] mb-0 px-[0.1rem] py-[0.2rem] select-none cursor-move border-b-[1.5px] user-select-none z-50 draggable-area",
-              transparentBackground && "mt-0 h-6.5",
-              isForeground
-                ? transparentBackground
-                  ? "bg-white/70 backdrop-blur-sm border-b-black"
-                  : "bg-white bg-[linear-gradient(#000_50%,transparent_0)] bg-clip-content bg-[length:6.6666666667%_13.3333333333%] border-b-black"
-                : transparentBackground
-                ? "bg-white/20 backdrop-blur-sm border-b-black"
-                : "bg-white border-b-gray-400"
+              "flex flex-1 min-h-0 flex-col md:flex-row",
+              isXpTheme && "window-body flex-1"
             )}
-            onMouseDown={handleMouseDownWithForeground}
-            onTouchStart={(e: React.TouchEvent<HTMLElement>) => {
-              handleMouseDownWithForeground(e);
-              if (isMobile) {
-                handleTouchStart(e);
-              }
-            }}
-            onTouchMove={(e: React.TouchEvent<HTMLElement>) => {
-              if (isMobile) {
-                handleTouchMove(e);
-              }
-            }}
-            onTouchEnd={() => {
-              if (isMobile) {
-                handleTouchEnd();
-              }
-            }}
+            style={
+              isXpTheme
+                ? { margin: currentTheme === "xp" ? "0px 3px" : "0" }
+                : currentTheme === "macosx"
+                ? transparentBackground
+                  ? undefined
+                  : isForeground
+                  ? {
+                      backgroundColor: "var(--os-color-window-bg)",
+                      backgroundImage: "var(--os-pinstripe-window)",
+                    }
+                  : {
+                      backgroundColor: "rgba(255,255,255,0.6)",
+                      backgroundImage: "var(--os-pinstripe-window)",
+                    }
+                : undefined
+            }
           >
-            <div
-              onClick={handleClose}
-              onMouseDown={(e) => e.stopPropagation()}
-              onTouchStart={(e) => e.stopPropagation()}
-              className="relative ml-2 w-4 h-4 cursor-default select-none"
-            >
-              <div className="absolute inset-0 -m-2" />{" "}
-              {/* Larger click area */}
-              <div
-                className={`w-4 h-4 ${
-                  !transparentBackground && "bg-white shadow-[0_0_0_1px_white]"
-                } border-2 border-black hover:bg-gray-200 active:bg-gray-300 flex items-center justify-center ${
-                  !isForeground && "invisible"
-                }`}
-              />
-            </div>
-            <span
-              className={`select-none mx-auto ${
-                !transparentBackground && "bg-white"
-              } px-2 py-0 h-full flex items-center whitespace-nowrap overflow-hidden text-ellipsis max-w-[80%] ${
-                !isForeground && "text-black/50"
-              }`}
-              onDoubleClick={handleFullMaximize}
-              onTouchStart={(e) => {
-                handleTitleBarTap(e);
-                // Allow the event to bubble up to the titlebar for drag handling
-                handleMouseDownWithForeground(e);
-              }}
-              onTouchMove={(e) => e.preventDefault()}
-            >
-              <span className="truncate">{title}</span>
-            </span>
-            <div className="mr-2 w-4 h-4" />
-          </div>
-
-          {/* Content */}
-          <div className="flex flex-1 min-h-0 flex-col md:flex-row">
             {children}
           </div>
         </div>

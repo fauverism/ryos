@@ -6,7 +6,7 @@ export const TerminalApp: BaseApp = {
   name: "Terminal",
   icon: {
     type: "image",
-    src: "/icons/terminal.png",
+    src: "/icons/default/terminal.png",
   },
   description: "A Unix-like terminal for interacting with the system",
   component: TerminalAppComponent,
@@ -53,10 +53,10 @@ export const TerminalApp: BaseApp = {
     version: "1.0",
     creator: {
       name: "Ryo Lu",
-      url: "https://github.com/ryokun6/ryos",
+      url: "https://ryo.lu",
     },
     github: "https://github.com/ryokun6/ryos",
-    icon: "/icons/terminal.png",
+    icon: "/icons/default/terminal.png",
   },
 };
 

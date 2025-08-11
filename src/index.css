@@ -1,3 +1,5 @@
+@import url("/fonts/fonts.css");
+@import "./styles/themes.css";
 @import "tailwindcss";
 @config "../tailwind.config.js";
 
@@ -40,7 +42,7 @@
 
 @font-face {
   font-family: "AppleGaramond";
-  src: url("/fonts/AppleGaramond.woff2") format("woff2");
+  src: url("/fonts/AppleGaramond-Light.ttf") format("truetype");
   font-weight: normal;
   font-style: normal;
 }
@@ -190,6 +192,96 @@
   animation: blink_input_opacity_to_prevent_scrolling_when_focus 0.01s;
 }
 
+/* Terminal input override styles to prevent XP/98 theme interference */
+input.terminal-input[type="text"] {
+  padding: 0 !important;
+  border: none !important;
+  background-color: transparent !important;
+  box-sizing: content-box !important;
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  -moz-appearance: none !important;
+  border-radius: 0 !important;
+  height: auto !important;
+  line-height: inherit !important;
+  box-shadow: none !important;
+}
+
+input.terminal-input[type="text"]:focus {
+  outline: none !important;
+  border: none !important;
+  background-color: transparent !important;
+  box-shadow: none !important;
+}
+
+/* Piano key override styles to prevent XP/98 theme button interference */
+button.piano-key {
+  font-size: inherit !important;
+  box-sizing: border-box !important;
+  box-shadow: none !important;
+  outline: none !important;
+  outline-offset: initial !important;
+}
+
+/* Restore borders for piano keys */
+button.piano-key {
+  border: 1px solid #333333 !important;
+}
+
+/* Default: rounded corners for modern themes */
+button.piano-key {
+  border-radius: 0 0 6px 6px !important; /* rounded-b-md equivalent */
+}
+
+/* Square corners for retro themes - using specific override classes */
+button.piano-key.system7-square {
+  border-radius: 0 !important;
+}
+
+button.piano-key:not(:disabled).active,
+button.piano-key:not(:disabled):active {
+  box-shadow: none !important;
+}
+
+button.piano-key.focused,
+button.piano-key:focus {
+  outline: none !important;
+  outline-offset: initial !important;
+}
+
+/* Specifically preserve Tailwind background classes for piano keys - High specificity */
+button.piano-key.bg-black,
+button.piano-key.bg-black.bg-black {
+  background: rgb(0 0 0) !important;
+  background-color: rgb(0 0 0) !important;
+}
+
+button.piano-key.bg-white,
+button.piano-key.bg-white.bg-white {
+  background: rgb(255 255 255) !important;
+  background-color: rgb(255 255 255) !important;
+}
+
+/* Preserve hover states with high specificity */
+button.piano-key.bg-black:hover,
+button.piano-key.bg-black.bg-black:hover {
+  background: rgb(51 51 51) !important; /* #333333 */
+  background-color: rgb(51 51 51) !important;
+}
+
+button.piano-key.bg-white:hover,
+button.piano-key.bg-white.bg-white:hover {
+  background: rgb(245 245 245) !important; /* #f5f5f5 */
+  background-color: rgb(245 245 245) !important;
+}
+
+/* Preserve pressed state with high specificity */
+button.piano-key[class*="bg-[#ff33ff]"],
+button.piano-key.piano-key[class*="bg-[#ff33ff]"] {
+  background: #ff33ff !important;
+  background-color: #ff33ff !important;
+}
+
 @keyframes progress-indeterminate {
   0% {
     background-position: 200% 0;
@@ -313,8 +405,18 @@
     font-smooth: always;
   }
 
+  .file-icon-label {
+    font-family: var(--os-font-ui);
+  }
+
+  :root[data-os-theme="system7"] .file-icon-label {
+    font-family: var(--font-geneva-12);
+    -webkit-font-smoothing: antialiased;
+    font-smooth: always;
+  }
+
   .font-apple-garamond {
-    font-family: "Mondwest", "Georgia", "Palatino", serif;
+    font-family: "Apple Garamond", "Georgia", "Palatino", serif;
     -webkit-font-smoothing: antialiased;
     font-smooth: always;
   }
@@ -329,6 +431,15 @@
   .font-neuebit {
     font-family: "NeueBit", "ArkPixel", "SerenityOS-Emoji", "Helvetica", "Arial",
       "Hiragino Sans", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    font-smooth: always;
+  }
+
+  /* Rounded lyrics font utility */
+  .font-lyrics-rounded {
+    font-family: "SF Pro Rounded", "Arial Rounded MT Bold",
+      "Hiragino Maru Gothic ProN", "Yuanti SC", "Nanum Gothic", sans-serif;
+    font-weight: 400;
     -webkit-font-smoothing: antialiased;
     font-smooth: always;
   }
@@ -468,7 +579,7 @@
   top: 12px;
   left: 12px;
   text-shadow: 0 0 4px #000;
-  font-family: Geneva-12, Geneva, Tahoma, sans-serif;
+  font-family: Geneva-12, Geneva, Tahoma, Wtcsans-serif;
   font-smooth: always;
   -webkit-font-smoothing: antialiased;
   font-size: 12px;
@@ -645,4 +756,26 @@
     font-weight: normal;
     font-style: normal;
   }
+}
+
+/* Prevent text selection on interactive elements */
+.user-select-none {
+  -webkit-user-select: none !important;
+  -moz-user-select: none !important;
+  -ms-user-select: none !important;
+  user-select: none !important;
+}
+
+/* ------------------------------------------------------------------------- */
+/* macOS X theme override: disable pixelated rendering for icons and media    */
+/* Ensures smoother interpolation for macOS X while keeping retro themes      */
+/* (system7, win98, xp) pixelated via existing utility classes or inline      */
+/* styles. Uses !important to override Tailwind arbitrary value classes or    */
+/* inline styles that set image-rendering: pixelated.                         */
+/* ------------------------------------------------------------------------- */
+:root[data-os-theme="macosx"] .\[image-rendering\:pixelated\],
+:root[data-os-theme="macosx"] img,
+:root[data-os-theme="macosx"] canvas,
+:root[data-os-theme="macosx"] video {
+  image-rendering: auto !important;
 }

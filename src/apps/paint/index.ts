@@ -40,20 +40,20 @@ export const helpItems = [
 ];
 
 export const appMetadata = {
-  name: "MacPaint",
+  name: "Paint",
   version: "1.0.4",
   creator: {
-    name: "Ryo Lu",
-    url: "https://github.com/ryokun6",
+    name: "Ryo",
+    url: "https://ryo.lu",
   },
   github: "https://github.com/ryokun6/ryos",
-  icon: "/icons/paint.png",
+  icon: "/icons/default/paint.png",
 };
 
 export const PaintApp: BaseApp<PaintInitialData> = {
   id: "paint",
-  name: "MacPaint",
-  icon: { type: "image", src: "/icons/paint.png" },
+  name: "Paint",
+  icon: { type: "image", src: "/icons/default/paint.png" },
   description: "Classic MacPaint-style drawing application",
   component: PaintAppComponent,
   helpItems,

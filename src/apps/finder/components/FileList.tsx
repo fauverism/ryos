@@ -9,6 +9,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { ThemedIcon } from "@/components/shared/ThemedIcon";
 import { useState, useRef, useEffect } from "react";
 import { useLongPress } from "@/hooks/useLongPress";
 import { isMobileDevice } from "@/utils/device";
@@ -257,6 +258,15 @@ export function FileList({
     return false;
   };
 
+  // Helper to resolve icon path (legacy-aware names, works with ThemedIcon)
+  const getIconPath = (file: FileItem) => {
+    if (file.icon) return file.icon;
+    if (file.isDirectory) return "/icons/directory.png"; // logical name; ThemedIcon will theme it
+    if (file.name.endsWith(".txt") || file.name.endsWith(".md"))
+      return "/icons/file-text.png";
+    return "/icons/file.png";
+  };
+
   // --------------- Subcomponents with hook usage ---------------
 
   interface ListRowProps {
@@ -298,9 +308,17 @@ export function FileList({
         key={file.path}
         className={`border-none hover:bg-gray-100/50 transition-colors cursor-default ${
           selectedFile?.path === file.path || dropTargetPath === file.path
-            ? "bg-black text-white hover:bg-black"
+            ? ""
             : "odd:bg-gray-200/50"
         }`}
+        style={
+          selectedFile?.path === file.path || dropTargetPath === file.path
+            ? {
+                background: "var(--os-color-selection-bg)",
+                color: "var(--os-color-selection-text)",
+              }
+            : undefined
+        }
         onClick={handleClick}
         onMouseDown={() => {
           // Immediately select the file on mouse down for drag preparation
@@ -336,15 +354,12 @@ export function FileList({
               }}
             />
           ) : (
-            <img
-              src={file.icon}
+            <ThemedIcon
+              name={getIconPath(file)}
               alt={file.isDirectory ? "Directory" : "File"}
-              className={`w-4 h-4 ${
-                selectedFile?.path === file.path || dropTargetPath === file.path
-                  ? "invert"
-                  : ""
-              }`}
+              className="w-4 h-4"
               style={{ imageRendering: "pixelated" }}
+              data-legacy-aware="true"
             />
           )}
           {file.name}
@@ -420,6 +435,7 @@ export function FileList({
           isSelected={selectedFile?.path === file.path}
           isDropTarget={dropTargetPath === file.path}
           size={viewType === "large" ? "large" : "small"}
+          context="finder"
         />
       </div>
     );

@@ -16,10 +16,7 @@ import { Button } from "@/components/ui/button";
 import { AnimatePresence, motion } from "framer-motion";
 import { useChatSynth } from "@/hooks/useChatSynth";
 import { useTerminalSounds } from "@/hooks/useTerminalSounds";
-import HtmlPreview, {
-  isHtmlCodeBlock,
-  extractHtmlContent,
-} from "@/components/shared/HtmlPreview";
+
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom";
 import { useTtsQueue } from "@/hooks/useTtsQueue";
 import { useAppStore } from "@/stores/useAppStore";
@@ -35,6 +32,9 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { LinkPreview } from "@/components/shared/LinkPreview";
+import { useThemeStore } from "@/stores/useThemeStore";
+import EmojiAquarium from "@/components/shared/EmojiAquarium";
 
 // --- Color Hashing for Usernames ---
 const userColors = [
@@ -136,6 +136,12 @@ const isEmojiOnly = (text: string): boolean => {
   return emojiRegex.test(text);
 };
 
+const isUrlOnly = (text: string): boolean => {
+  const trimmedText = text.trim();
+  const urlRegex = /^https?:\/\/[^\s]+$/;
+  return urlRegex.test(trimmedText);
+};
+
 // Helper function to extract user-friendly error message
 const getErrorMessage = (error: Error): string => {
   if (!error.message) return "An error occurred";
@@ -210,6 +216,7 @@ interface ChatMessage extends Omit<VercelMessage, "role"> {
   username?: string; // Add username, make it optional for safety
   role: VercelMessage["role"] | "human"; // Allow original roles plus 'human'
   isPending?: boolean; // Add isPending flag
+  serverId?: string; // Real server ID when id is a clientId
 }
 
 interface ChatMessagesProps {
@@ -232,6 +239,8 @@ interface ChatMessagesProps {
 
 // Component to render the scroll-to-bottom button using the library's context
 function ScrollToBottomButton() {
+  const currentTheme = useThemeStore((s) => s.current);
+  const isMacTheme = currentTheme === "macosx";
   const { isAtBottom, scrollToBottom } = useStickToBottomContext();
 
   return (
@@ -242,11 +251,64 @@ function ScrollToBottomButton() {
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.8, y: 10 }}
           transition={{ type: "spring", duration: 0.2 }}
-          className="absolute bottom-14 right-3 bg-black/70 hover:bg-black text-white p-1.5 rounded-full shadow-md z-20"
+          className={`absolute bottom-14 right-3 rounded-full z-20 flex items-center justify-center cursor-pointer select-none ${
+            isMacTheme ? "relative overflow-hidden" : ""
+          }`}
+          style={{
+            position: "absolute",
+            bottom: "56px",
+            right: `calc(12px + var(--sbw, 0px))`,
+            width: 28,
+            height: 28,
+            background: isMacTheme
+              ? "linear-gradient(rgba(160,160,160,0.625), rgba(255,255,255,0.625))"
+              : "#ffffff",
+            boxShadow: isMacTheme
+              ? "0 2px 3px rgba(0,0,0,0.2), 0 1px 1px rgba(0,0,0,0.3), inset 0 0 0 0.5px rgba(0,0,0,0.3), inset 0 1px 2px rgba(0,0,0,0.4), inset 0 2px 3px 1px #bbbbbb"
+              : "0 1px 2px rgba(0,0,0,0.25)",
+            border: isMacTheme ? undefined : "1px solid rgba(0,0,0,0.3)",
+            backdropFilter: isMacTheme ? "blur(2px)" : undefined,
+          }}
           onClick={() => scrollToBottom()} // Use the library's function
           aria-label="Scroll to bottom"
         >
-          <ChevronDown className="h-4 w-4 translate-y-0.3" />
+          {isMacTheme && (
+            <>
+              {/* Top shine */}
+              <div
+                className="pointer-events-none absolute left-1/2 -translate-x-1/2"
+                style={{
+                  top: "2px",
+                  height: "30%",
+                  width: "calc(100% - 12px)",
+                  borderRadius: "12px 12px 4px 4px",
+                  background:
+                    "linear-gradient(rgba(255,255,255,0.9), rgba(255,255,255,0.25))",
+                  filter: "blur(0.2px)",
+                  zIndex: 2,
+                }}
+              />
+              {/* Bottom glow */}
+              <div
+                className="pointer-events-none absolute left-1/2 -translate-x-1/2"
+                style={{
+                  bottom: "1px",
+                  height: "38%",
+                  width: "calc(100% - 4px)",
+                  borderRadius: "4px 4px 8px 8px",
+                  background:
+                    "linear-gradient(rgba(255,255,255,0.15), rgba(255,255,255,0.55))",
+                  filter: "blur(0.3px)",
+                  zIndex: 1,
+                }}
+              />
+            </>
+          )}
+          <ChevronDown
+            className={`h-4 w-4 ${
+              isMacTheme ? "text-black/70 relative z-10" : "text-neutral-800"
+            }`}
+          />
         </motion.button>
       )}
     </AnimatePresence>
@@ -295,11 +357,17 @@ function ChatMessagesContent({
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
   const { speak, stop, isSpeaking: localTtsSpeaking } = useTtsQueue();
   const speechEnabled = useAppStore((state) => state.speechEnabled);
+  const currentTheme = useThemeStore((s) => s.current);
   const [playingMessageId, setPlayingMessageId] = useState<string | null>(null);
   const [speechLoadingId, setSpeechLoadingId] = useState<string | null>(null);
   const [hoveredMessageId, setHoveredMessageId] = useState<string | null>(null);
   const [isInteractingWithPreview, setIsInteractingWithPreview] =
     useState(false);
+
+  // Helper to detect if we're on a touch device
+  const isTouchDevice = () => {
+    return "ontouchstart" in window || navigator.maxTouchPoints > 0;
+  };
 
   // Local highlight state for manual speech triggered from this component
   const [localHighlightSegment, setLocalHighlightSegment] = useState<{
@@ -405,10 +473,12 @@ function ChatMessagesContent({
   };
 
   const deleteMessage = async (message: ChatMessage) => {
-    if (!roomId || !message.id) return;
+    if (!roomId) return;
+    const serverMessageId = message.serverId || message.id; // prefer serverId when present
+    if (!serverMessageId) return;
 
     // Use DELETE method with proper authentication headers (matching deleteRoom pattern)
-    const url = `/api/chat-rooms?action=deleteMessage&roomId=${roomId}&messageId=${message.id}`;
+    const url = `/api/chat-rooms?action=deleteMessage&roomId=${roomId}&messageId=${serverMessageId}`;
 
     // Build headers with authentication
     const headers: HeadersInit = {
@@ -427,20 +497,45 @@ function ChatMessagesContent({
         method: "DELETE",
         headers,
       });
-      if (!res.ok) {
-        const errorData = await res
-          .json()
-          .catch(() => ({ error: `HTTP error! status: ${res.status}` }));
-        console.error("Failed to delete message", errorData);
-      } else {
-        onMessageDeleted?.(message.id);
+      if (res.ok) {
+        // Use the actual server message ID for local removal to match store expectations
+        onMessageDeleted?.(serverMessageId);
+        return;
       }
+
+      // If the server says the message doesn't exist anymore, remove it locally anyway
+      if (res.status === 404 || res.status === 410) {
+        console.warn(
+          `Delete message ${serverMessageId} returned ${res.status}; removing locally as orphan.`
+        );
+        onMessageDeleted?.(serverMessageId);
+        return;
+      }
+
+      const errorData = await res
+        .json()
+        .catch(() => ({ error: `HTTP error! status: ${res.status}` }));
+      console.error("Failed to delete message", errorData);
     } catch (err) {
       console.error("Error deleting message", err);
     }
   };
 
   const isUrgentMessage = (content: string) => content.startsWith("!!!!");
+
+  // Helper function to extract URLs from message content for link previews
+  const extractUrls = (content: string): string[] => {
+    const urls = new Set<string>();
+    const tokens = segmentText(content);
+
+    tokens.forEach((token) => {
+      if (token.type === "link" && token.url) {
+        urls.add(token.url);
+      }
+    });
+
+    return Array.from(urls);
+  };
 
   // Return the message list rendering logic
   return (
@@ -471,18 +566,49 @@ function ChatMessagesContent({
         const isInitialMessage = initialMessageIdsRef.current.has(messageKey);
 
         const variants = { initial: { opacity: 0 }, animate: { opacity: 1 } };
+        const isUrgent = isUrgentMessage(message.content);
         let bgColorClass = "";
-        if (message.role === "user") bgColorClass = "bg-yellow-100 text-black";
+        if (isUrgent) {
+          // Urgent bubbles will be driven by inline animation; avoid bg-* and text-* so theme overrides don't interfere
+          // Provide a truthy class to skip the default fallback color classes
+          bgColorClass = "bg-transparent text-current";
+        } else if (message.role === "user")
+          bgColorClass = "bg-yellow-100 text-black";
         else if (message.role === "assistant")
           bgColorClass = "bg-blue-100 text-black";
         else if (message.role === "human")
           bgColorClass = getUserColorClass(message.username);
 
         // Trim leading "!!!!" for urgent messages and decode HTML entities
-        const rawContent = isUrgentMessage(message.content)
+        const rawContent = isUrgent
           ? message.content.slice(4).trimStart()
           : message.content;
-        const displayContent = decodeHtmlEntities(rawContent);
+        const decodedContent = decodeHtmlEntities(rawContent);
+        
+        // Check for [[AQUARIUM]] token in the content
+        const hasAquariumToken = decodedContent.includes("[[AQUARIUM]]");
+        
+        // Remove [[AQUARIUM]] token from display content
+        const displayContent = decodedContent.replace(/\[\[AQUARIUM\]\]/g, "").trim();
+
+        // Detect aquarium tool calls for this assistant message or chat room message
+        let hasAquarium = false;
+        
+        // Check for aquarium in AI assistant messages (using parts)
+        if (message.role === "assistant" && message.parts) {
+          const aquariumParts = message.parts.filter((p) => {
+            if (p.type !== "tool-invocation") return false;
+            const ti = (p as ToolInvocationPart).toolInvocation;
+            return ti?.toolName === "aquarium";
+          });
+          hasAquarium = aquariumParts.length > 0;
+        }
+        
+        // Check for aquarium token in chat room messages
+        // In chat rooms, messages from ryo don't have a role, just a username
+        if ((message.role === "human" || message.username === "ryo") && hasAquariumToken) {
+          hasAquarium = true;
+        }
 
         const combinedHighlightSeg = highlightSegment || localHighlightSegment;
         const combinedIsSpeaking = isSpeaking || localTtsSpeaking;
@@ -491,6 +617,8 @@ function ChatMessagesContent({
           combinedIsSpeaking &&
           combinedHighlightSeg &&
           combinedHighlightSeg.messageId === message.id;
+
+        // base background calculation no longer needed; inline animation drives color for urgent
 
         return (
           <motion.div
@@ -508,15 +636,32 @@ function ChatMessagesContent({
                 message.role === "user" ? "bottom right" : "bottom left",
             }}
             onMouseEnter={() =>
-              !isInteractingWithPreview && setHoveredMessageId(messageKey)
+              !isInteractingWithPreview &&
+              !isTouchDevice() &&
+              setHoveredMessageId(messageKey)
             }
             onMouseLeave={() =>
-              !isInteractingWithPreview && setHoveredMessageId(null)
+              !isInteractingWithPreview &&
+              !isTouchDevice() &&
+              setHoveredMessageId(null)
             }
+            onTouchStart={(e) => {
+              // Only show hover buttons on touch if not touching a link preview
+              if (!isInteractingWithPreview && isTouchDevice()) {
+                const target = e.target as HTMLElement;
+                const isLinkPreview = target.closest("[data-link-preview]");
+                if (!isLinkPreview) {
+                  e.preventDefault();
+                  setHoveredMessageId(messageKey);
+                }
+              }
+            }}
           >
             <motion.div
               layout="position"
-              className="text-[16px] text-gray-500 mb-0.5 font-['Geneva-9'] mb-[-2px] select-text flex items-center gap-2"
+              className={`${
+                currentTheme === "macosx" ? "text-[10px]" : "text-[16px]"
+              } chat-messages-meta text-gray-500 mb-0.5 font-['Geneva-9'] mb-[-2px] select-text flex items-center gap-2`}
             >
               {message.role === "user" && (
                 <>
@@ -771,343 +916,355 @@ function ChatMessagesContent({
               )}
             </motion.div>
 
-            <motion.div
-              layout="position"
-              initial={{
-                backgroundColor:
-                  message.role === "user"
-                    ? "#fef9c3"
-                    : message.role === "assistant"
-                    ? "#dbeafe"
-                    : // For human messages, convert bg-color-100 to hex (approximately)
-                    bgColorClass.split(" ")[0].includes("pink")
-                    ? "#fce7f3"
-                    : bgColorClass.split(" ")[0].includes("purple")
-                    ? "#f3e8ff"
-                    : bgColorClass.split(" ")[0].includes("indigo")
-                    ? "#e0e7ff"
-                    : bgColorClass.split(" ")[0].includes("teal")
-                    ? "#ccfbf1"
-                    : bgColorClass.split(" ")[0].includes("lime")
-                    ? "#ecfccb"
-                    : bgColorClass.split(" ")[0].includes("amber")
-                    ? "#fef3c7"
-                    : bgColorClass.split(" ")[0].includes("cyan")
-                    ? "#cffafe"
-                    : bgColorClass.split(" ")[0].includes("rose")
-                    ? "#ffe4e6"
-                    : "#f3f4f6", // gray-100 fallback
-                color: "#000000",
-              }}
-              animate={
-                isUrgentMessage(message.content)
-                  ? {
-                      backgroundColor: [
-                        "#fee2e2", // Start with red for urgent (lighter red-100)
-                        message.role === "user"
-                          ? "#fef9c3"
-                          : message.role === "assistant"
-                          ? "#dbeafe"
-                          : // For human messages, convert bg-color-100 to hex (approximately)
-                          bgColorClass.split(" ")[0].includes("pink")
-                          ? "#fce7f3"
-                          : bgColorClass.split(" ")[0].includes("purple")
-                          ? "#f3e8ff"
-                          : bgColorClass.split(" ")[0].includes("indigo")
-                          ? "#e0e7ff"
-                          : bgColorClass.split(" ")[0].includes("teal")
-                          ? "#ccfbf1"
-                          : bgColorClass.split(" ")[0].includes("lime")
-                          ? "#ecfccb"
-                          : bgColorClass.split(" ")[0].includes("amber")
-                          ? "#fef3c7"
-                          : bgColorClass.split(" ")[0].includes("cyan")
-                          ? "#cffafe"
-                          : bgColorClass.split(" ")[0].includes("rose")
-                          ? "#ffe4e6"
-                          : "#f3f4f6", // gray-100 fallback
-                      ],
-                      color: ["#C92D2D", "#000000"],
-                      transition: {
-                        duration: 1,
-                        repeat: 1,
-                        repeatType: "reverse",
-                        ease: "easeInOut",
-                        delay: 0,
-                      },
-                    }
-                  : {}
-              }
-              className={`${
-                // Apply dynamic font size here
-                `p-1.5 px-2 ${
+            {/* Render aquarium tool(s) as their own element; component styles itself as a chat bubble */}
+            {hasAquarium && <EmojiAquarium />}
+
+            {/* Show the standard message bubble if it's not URL-only (even if aquarium exists) */}
+            {!isUrlOnly(displayContent) && (
+              <motion.div
+                layout="position"
+                initial={
+                  isUrgent
+                    ? {
+                        opacity: 0,
+                        backgroundColor: "#bfdbfe",
+                        color: "#111827",
+                      } // quick fade-in for urgent, then color-only animation
+                    : { opacity: 0 }
+                }
+                animate={
+                  isUrgent
+                    ? {
+                        opacity: 1,
+                        backgroundColor: [
+                          "#bfdbfe", // blue-200
+                          "#fecaca", // red-200 pulse
+                          "#fee2e2", // red-100 final (one level lighter)
+                        ],
+                        color: [
+                          "#111827", // black
+                          "#b91c1c", // red-700 pulse
+                          "#b91c1c", // red-700 final
+                        ],
+                      }
+                    : { opacity: 1 }
+                }
+                transition={
+                  isUrgent
+                    ? {
+                        opacity: { duration: 0.12, ease: "easeOut" },
+                        backgroundColor: {
+                          duration: 0.9,
+                          ease: "easeInOut",
+                          times: [0, 0.5, 1],
+                        },
+                        color: {
+                          duration: 0.9,
+                          ease: "easeInOut",
+                          times: [0, 0.5, 1],
+                        },
+                      }
+                    : undefined
+                }
+                className={`p-1.5 px-2 chat-bubble ${
                   bgColorClass ||
                   (message.role === "user"
                     ? "bg-yellow-100 text-black"
                     : "bg-blue-100 text-black")
-                } ${
-                  isHtmlCodeBlock(message.content).isHtml ||
-                  message.parts?.some(
-                    (part) =>
-                      part.type === "text" &&
-                      extractHtmlContent(part.text).hasHtml
-                  )
-                    ? "w-full"
-                    : "w-fit max-w-[90%]"
-                }`
-              } min-h-[12px] rounded leading-snug font-geneva-12 break-words select-text`}
-              style={{ fontSize: `${fontSize}px` }} // Apply font size via style prop
-            >
-              {message.role === "assistant" ? (
-                <motion.div className="select-text flex flex-col gap-1">
-                  {message.parts?.map((part, partIndex) => {
-                    const partKey = `${messageKey}-part-${partIndex}`;
-                    switch (part.type) {
-                      case "text": {
-                        const hasXmlTags =
-                          /<textedit:(insert|replace|delete)/i.test(part.text);
-                        if (hasXmlTags) {
-                          const openTags = (
-                            part.text.match(
-                              /<textedit:(insert|replace|delete)/g
-                            ) || []
-                          ).length;
-                          const closeTags = (
-                            part.text.match(
-                              /<\/textedit:(insert|replace)>|<textedit:delete[^>]*\/>/g
-                            ) || []
-                          ).length;
-                          if (openTags !== closeTags) {
-                            return (
-                              <motion.span
-                                key={partKey}
-                                initial={{ opacity: 1 }}
-                                animate={{ opacity: 1 }}
-                                transition={{ duration: 0 }}
-                                className="select-text italic"
-                              >
-                                editing...
-                              </motion.span>
+                } w-fit max-w-[90%] min-h-[12px] rounded leading-snug font-geneva-12 break-words select-text`}
+                style={{ fontSize: `${fontSize}px` }}
+              >
+                {message.role === "assistant" ? (
+                  <motion.div className="select-text flex flex-col gap-1">
+                    {message.parts?.map((part, partIndex) => {
+                      const partKey = `${messageKey}-part-${partIndex}`;
+                      switch (part.type) {
+                        case "text": {
+                          const hasXmlTags =
+                            /<textedit:(insert|replace|delete)/i.test(
+                              part.text
                             );
-                          }
-                        }
-
-                        const rawPartContent = isUrgentMessage(part.text)
-                          ? part.text.slice(4).trimStart()
-                          : part.text;
-                        const displayContent = decodeHtmlEntities(rawPartContent);
-                        const { hasHtml, htmlContent, textContent } =
-                          extractHtmlContent(displayContent);
-
-                        return (
-                          <div key={partKey} className="w-full">
-                            <div className="whitespace-pre-wrap">
-                              {textContent &&
-                                (() => {
-                                  const tokens = segmentText(
-                                    textContent.trim()
-                                  );
-                                  let charPos = 0;
-                                  return tokens.map((segment, idx) => {
-                                    const start = charPos;
-                                    const end =
-                                      charPos + segment.content.length;
-                                    charPos = end;
-                                    return (
-                                      <motion.span
-                                        key={`${partKey}-segment-${idx}`}
-                                        initial={
-                                          isInitialMessage
-                                            ? { opacity: 1, y: 0 }
-                                            : { opacity: 0, y: 12 }
-                                        }
-                                        animate={{ opacity: 1, y: 0 }}
-                                        className={`select-text ${
-                                          isEmojiOnly(textContent)
-                                            ? "text-[24px]"
-                                            : ""
-                                        } ${
-                                          segment.type === "bold"
-                                            ? "font-bold"
-                                            : segment.type === "italic"
-                                            ? "italic"
-                                            : ""
-                                        }`}
-                                        style={{
-                                          userSelect: "text",
-                                          fontSize: isEmojiOnly(textContent)
-                                            ? undefined
-                                            : `${fontSize}px`,
-                                        }}
-                                        transition={{
-                                          duration: 0.08,
-                                          delay: idx * 0.02,
-                                          ease: "easeOut",
-                                          onComplete: () => {
-                                            if (idx % 2 === 0) {
-                                              playNote();
-                                            }
-                                          },
-                                        }}
-                                      >
-                                        {/* Apply highlight */}
-                                        {highlightActive &&
-                                        start <
-                                          (combinedHighlightSeg?.end ?? 0) &&
-                                        end >
-                                          (combinedHighlightSeg?.start ?? 0) ? (
-                                          <span className="animate-highlight">
-                                            {segment.type === "link" &&
-                                            segment.url ? (
-                                              <a
-                                                href={segment.url}
-                                                target="_blank"
-                                                rel="noopener noreferrer"
-                                                className="text-blue-600 hover:underline"
-                                                onClick={(e) =>
-                                                  e.stopPropagation()
-                                                }
-                                              >
-                                                {segment.content}
-                                              </a>
-                                            ) : (
-                                              segment.content
-                                            )}
-                                          </span>
-                                        ) : segment.type === "link" &&
-                                          segment.url ? (
-                                          <a
-                                            href={segment.url}
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            className="text-blue-600 hover:underline"
-                                            onClick={(e) => e.stopPropagation()}
-                                          >
-                                            {segment.content}
-                                          </a>
-                                        ) : (
-                                          segment.content
-                                        )}
-                                      </motion.span>
-                                    );
-                                  });
-                                })()}
-                            </div>
-                            {hasHtml && htmlContent && (
-                              <HtmlPreview
-                                htmlContent={htmlContent}
-                                onInteractionChange={
-                                  setIsInteractingWithPreview
-                                }
-                                isStreaming={
-                                  isLoading &&
-                                  message === messages[messages.length - 1]
-                                }
-                                playElevatorMusic={playElevatorMusic}
-                                stopElevatorMusic={stopElevatorMusic}
-                                playDingSound={playDingSound}
-                                className="my-1"
-                              />
-                            )}
-                          </div>
-                        );
-                      }
-                      case "tool-invocation": {
-                        return (
-                          <ToolInvocationMessage
-                            key={partKey}
-                            part={part as ToolInvocationPart}
-                            partKey={partKey}
-                            isLoading={isLoading}
-                            getAppName={getAppName}
-                            formatToolName={formatToolName}
-                            setIsInteractingWithPreview={
-                              setIsInteractingWithPreview
+                          if (hasXmlTags) {
+                            const openTags = (
+                              part.text.match(
+                                /<textedit:(insert|replace|delete)/g
+                              ) || []
+                            ).length;
+                            const closeTags = (
+                              part.text.match(
+                                /<\/textedit:(insert|replace)>|<textedit:delete[^>]*\/>/g
+                              ) || []
+                            ).length;
+                            if (openTags !== closeTags) {
+                              return (
+                                <motion.span
+                                  key={partKey}
+                                  initial={{ opacity: 1 }}
+                                  animate={{ opacity: 1 }}
+                                  transition={{ duration: 0 }}
+                                  className="select-text italic"
+                                >
+                                  editing...
+                                </motion.span>
+                              );
                             }
-                            playElevatorMusic={playElevatorMusic}
-                            stopElevatorMusic={stopElevatorMusic}
-                            playDingSound={playDingSound}
-                          />
-                        );
-                      }
-                      default:
-                        return null;
-                    }
-                  })}
-                </motion.div>
-              ) : (
-                <>
-                  <span
-                    className={`select-text whitespace-pre-wrap ${
-                      isEmojiOnly(displayContent) ? "text-[24px]" : ""
-                    }`}
-                    style={{
-                      userSelect: "text",
-                      fontSize: isEmojiOnly(displayContent)
-                        ? undefined
-                        : `${fontSize}px`,
-                    }} // Apply font size via style prop
-                  >
-                    {(() => {
-                      const tokens = segmentText(displayContent);
-                      let charPos2 = 0;
-                      return tokens.map((segment, idx) => {
-                        const start2 = charPos2;
-                        const end2 = charPos2 + segment.content.length;
-                        charPos2 = end2;
-                        const isHighlight =
-                          highlightActive &&
-                          start2 < (combinedHighlightSeg?.end ?? 0) &&
-                          end2 > (combinedHighlightSeg?.start ?? 0);
-                        const contentNode =
-                          segment.type === "link" && segment.url ? (
-                            <a
-                              href={segment.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-blue-600 hover:underline"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              {segment.content}
-                            </a>
-                          ) : (
-                            segment.content
+                          }
+
+                          const rawPartContent = isUrgentMessage(part.text)
+                            ? part.text.slice(4).trimStart()
+                            : part.text;
+                          const displayContent =
+                            decodeHtmlEntities(rawPartContent);
+                          const textContent = displayContent;
+
+                          return (
+                            <div key={partKey} className="w-full">
+                              <div className="whitespace-pre-wrap">
+                                {textContent &&
+                                  (() => {
+                                    const tokens = segmentText(
+                                      textContent.trim()
+                                    );
+                                    let charPos = 0;
+                                    return tokens.map((segment, idx) => {
+                                      const start = charPos;
+                                      const end =
+                                        charPos + segment.content.length;
+                                      charPos = end;
+                                      return (
+                                        <motion.span
+                                          key={`${partKey}-segment-${idx}`}
+                                          initial={
+                                            isInitialMessage
+                                              ? { opacity: 1, y: 0 }
+                                              : { opacity: 0, y: 12 }
+                                          }
+                                          animate={{ opacity: 1, y: 0 }}
+                                          className={`select-text ${
+                                            isEmojiOnly(textContent)
+                                              ? "text-[24px]"
+                                              : ""
+                                          } ${
+                                            segment.type === "bold"
+                                              ? "font-bold"
+                                              : segment.type === "italic"
+                                              ? "italic"
+                                              : ""
+                                          }`}
+                                          style={{
+                                            userSelect: "text",
+                                            fontSize: isEmojiOnly(textContent)
+                                              ? undefined
+                                              : `${fontSize}px`,
+                                          }}
+                                          transition={{
+                                            duration: 0.08,
+                                            delay: idx * 0.02,
+                                            ease: "easeOut",
+                                            onComplete: () => {
+                                              if (idx % 2 === 0) {
+                                                playNote();
+                                              }
+                                            },
+                                          }}
+                                        >
+                                          {/* Apply highlight */}
+                                          {highlightActive &&
+                                          start <
+                                            (combinedHighlightSeg?.end ?? 0) &&
+                                          end >
+                                            (combinedHighlightSeg?.start ??
+                                              0) ? (
+                                            <span className="animate-highlight">
+                                              {segment.type === "link" &&
+                                              segment.url ? (
+                                                <a
+                                                  href={segment.url}
+                                                  target="_blank"
+                                                  rel="noopener noreferrer"
+                                                  className="text-blue-600 hover:underline"
+                                                  style={{
+                                                    color: isUrgent
+                                                      ? "inherit"
+                                                      : undefined,
+                                                  }}
+                                                  onClick={(e) =>
+                                                    e.stopPropagation()
+                                                  }
+                                                >
+                                                  {segment.content}
+                                                </a>
+                                              ) : (
+                                                segment.content
+                                              )}
+                                            </span>
+                                          ) : segment.type === "link" &&
+                                            segment.url ? (
+                                            <a
+                                              href={segment.url}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              className="text-blue-600 hover:underline"
+                                              style={{
+                                                color: isUrgent
+                                                  ? "inherit"
+                                                  : undefined,
+                                              }}
+                                              onClick={(e) =>
+                                                e.stopPropagation()
+                                              }
+                                            >
+                                              {segment.content}
+                                            </a>
+                                          ) : (
+                                            segment.content
+                                          )}
+                                        </motion.span>
+                                      );
+                                    });
+                                  })()}
+                              </div>
+                            </div>
                           );
-                        return (
-                          <span
-                            key={`${messageKey}-segment-${idx}`}
-                            className={`${
-                              segment.type === "bold"
-                                ? "font-bold"
-                                : segment.type === "italic"
-                                ? "italic"
-                                : ""
-                            }`}
-                          >
-                            {isHighlight ? (
-                              <span className="bg-yellow-200 animate-highlight">
-                                {contentNode}
-                              </span>
+                        }
+                        case "tool-invocation": {
+                          const ti = (part as ToolInvocationPart)
+                            .toolInvocation;
+                          if (ti?.toolName === "aquarium") {
+                            // Render aquarium below the bubble separately; skip here to avoid duplicate text
+                            return null;
+                          }
+                          return (
+                            <ToolInvocationMessage
+                              key={partKey}
+                              part={part as ToolInvocationPart}
+                              partKey={partKey}
+                              isLoading={isLoading}
+                              getAppName={getAppName}
+                              formatToolName={formatToolName}
+                              setIsInteractingWithPreview={
+                                setIsInteractingWithPreview
+                              }
+                              playElevatorMusic={playElevatorMusic}
+                              stopElevatorMusic={stopElevatorMusic}
+                              playDingSound={playDingSound}
+                            />
+                          );
+                        }
+                        default:
+                          return null;
+                      }
+                    })}
+                  </motion.div>
+                ) : (
+                  <>
+                    <span
+                      className={`select-text whitespace-pre-wrap ${
+                        isEmojiOnly(displayContent) ? "text-[24px]" : ""
+                      }`}
+                      style={{
+                        userSelect: "text",
+                        fontSize: isEmojiOnly(displayContent)
+                          ? undefined
+                          : `${fontSize}px`,
+                      }} // Apply font size via style prop
+                    >
+                      {(() => {
+                        const tokens = segmentText(displayContent);
+                        let charPos2 = 0;
+                        return tokens.map((segment, idx) => {
+                          const start2 = charPos2;
+                          const end2 = charPos2 + segment.content.length;
+                          charPos2 = end2;
+                          const isHighlight =
+                            highlightActive &&
+                            start2 < (combinedHighlightSeg?.end ?? 0) &&
+                            end2 > (combinedHighlightSeg?.start ?? 0);
+                          const contentNode =
+                            segment.type === "link" && segment.url ? (
+                              <a
+                                href={segment.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-blue-600 hover:underline"
+                                style={{
+                                  color: isUrgent ? "inherit" : undefined,
+                                }}
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                {segment.content}
+                              </a>
                             ) : (
-                              contentNode
-                            )}
-                          </span>
-                        );
-                      });
-                    })()}
-                  </span>
-                  {isHtmlCodeBlock(displayContent).isHtml && (
-                    <HtmlPreview
-                      htmlContent={isHtmlCodeBlock(displayContent).content}
-                      onInteractionChange={setIsInteractingWithPreview}
-                      playElevatorMusic={playElevatorMusic}
-                      stopElevatorMusic={stopElevatorMusic}
-                      playDingSound={playDingSound}
+                              segment.content
+                            );
+                          return (
+                            <span
+                              key={`${messageKey}-segment-${idx}`}
+                              className={`${
+                                segment.type === "bold"
+                                  ? "font-bold"
+                                  : segment.type === "italic"
+                                  ? "italic"
+                                  : ""
+                              }`}
+                            >
+                              {isHighlight ? (
+                                <span className="bg-yellow-200 animate-highlight">
+                                  {contentNode}
+                                </span>
+                              ) : (
+                                contentNode
+                              )}
+                            </span>
+                          );
+                        });
+                      })()}
+                    </span>
+                  </>
+                )}
+              </motion.div>
+            )}
+
+            {/* Link Previews - Rendered after the message bubble */}
+            {(() => {
+              const allUrls = new Set<string>();
+
+              if (message.role === "assistant") {
+                // Extract URLs from assistant message parts
+                message.parts?.forEach((part) => {
+                  if (part.type === "text") {
+                    const partContent = isUrgentMessage(part.text)
+                      ? part.text.slice(4).trimStart()
+                      : part.text;
+                    const decodedContent = decodeHtmlEntities(partContent);
+                    extractUrls(decodedContent).forEach((url) =>
+                      allUrls.add(url)
+                    );
+                  }
+                });
+              } else {
+                // Extract URLs from user/human message content
+                extractUrls(displayContent).forEach((url) => allUrls.add(url));
+              }
+
+              if (allUrls.size === 0) return null;
+
+              return (
+                <div
+                  className={`flex flex-col gap-2 w-full ${
+                    !isUrlOnly(displayContent) ? "mt-2" : ""
+                  } ${message.role === "user" ? "items-end" : "items-start"}`}
+                >
+                  {Array.from(allUrls).map((url, index) => (
+                    <LinkPreview
+                      key={`${messageKey}-link-${index}`}
+                      url={url}
+                      className="max-w-[90%]"
                     />
-                  )}
-                </>
-              )}
-            </motion.div>
+                  ))}
+                </div>
+              );
+            })()}
           </motion.div>
         );
       })}

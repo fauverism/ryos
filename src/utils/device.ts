@@ -10,7 +10,10 @@ export function isMobileDevice(): boolean {
   const isMobileScreen = window.innerWidth < 768;
   
   // User agent check for mobile devices
-  const userAgent = navigator.userAgent || navigator.vendor || (window as any).opera;
+  const userAgent =
+    navigator.userAgent ||
+    navigator.vendor ||
+    (window as unknown as { opera?: string }).opera || "";
   const isMobileUserAgent = /android|blackberry|iemobile|ipad|iphone|ipod|opera mini|webos/i.test(userAgent);
   
   // Touch capability check
@@ -28,11 +31,28 @@ export function isTouchDevice(): boolean {
 }
 
 /**
+ * Check if the current device is mobile Safari
+ */
+export function isMobileSafari(): boolean {
+  if (typeof navigator === "undefined") return false;
+  
+  const userAgent = navigator.userAgent;
+  return (
+    /Safari/.test(userAgent) &&
+    /Mobile|iP(hone|ad|od)/.test(userAgent) &&
+    !/CriOS|FxiOS|EdgiOS/.test(userAgent)
+  );
+}
+
+/**
  * Check if the device is a tablet (larger mobile device)
  */
 export function isTabletDevice(): boolean {
   const isLargeScreen = window.innerWidth >= 768 && window.innerWidth <= 1024;
-  const userAgent = navigator.userAgent || navigator.vendor || (window as any).opera;
+  const userAgent =
+    navigator.userAgent ||
+    navigator.vendor ||
+    (window as unknown as { opera?: string }).opera || "";
   const isTabletUserAgent = /ipad|tablet|playbook|silk/i.test(userAgent);
   
   return (isLargeScreen && isTouchDevice()) || isTabletUserAgent;

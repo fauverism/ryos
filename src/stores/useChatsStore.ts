@@ -75,6 +75,16 @@ const getAuthTokenFromRecovery = (): string | null => {
   return null;
 };
 
+// Basic HTML entity decoder to normalize server-escaped message content
+const decodeHtmlEntities = (str: string): string =>
+  str
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&apos;/g, "'");
+
 // Save token refresh time
 const saveTokenRefreshTime = (username: string) => {
   const key = `${TOKEN_LAST_REFRESH_KEY}${username}`;
@@ -160,7 +170,11 @@ export interface ChatsStoreState {
   hasEverUsedChats: boolean; // Track if user has ever used chat before
   // UI State
   isSidebarVisible: boolean;
+  isChannelsOpen: boolean; // Persisted collapse state for Channels section
+  isPrivateOpen: boolean; // Persisted collapse state for Private section
   fontSize: number; // Add font size state
+  // Rendering limits
+  messageRenderLimit: number; // Max messages to render per room initially
 
   // Actions
   setAiMessages: (messages: Message[]) => void;
@@ -176,7 +190,10 @@ export interface ChatsStoreState {
   removeMessageFromRoom: (roomId: string, messageId: string) => void;
   clearRoomMessages: (roomId: string) => void; // Clears messages for a specific room
   toggleSidebarVisibility: () => void;
+  toggleChannelsOpen: () => void; // Toggle Channels collapsed state
+  togglePrivateOpen: () => void; // Toggle Private collapsed state
   setFontSize: (size: number | ((prevSize: number) => number)) => void; // Add font size action
+  setMessageRenderLimit: (limit: number) => void; // Set render limit
   ensureAuthToken: () => Promise<{ ok: boolean; error?: string }>; // Add auth token generation
   refreshAuthToken: () => Promise<{
     ok: boolean;
@@ -210,7 +227,7 @@ export interface ChatsStoreState {
   ) => Promise<{ ok: boolean; error?: string }>;
   createUser: (
     username: string,
-    password?: string
+    password: string
   ) => Promise<{ ok: boolean; error?: string }>;
 
   incrementUnread: (roomId: string) => void;
@@ -246,7 +263,10 @@ const getInitialState = (): Omit<
   | "removeMessageFromRoom"
   | "clearRoomMessages"
   | "toggleSidebarVisibility"
+  | "toggleChannelsOpen"
+  | "togglePrivateOpen"
   | "setFontSize"
+  | "setMessageRenderLimit"
   | "ensureAuthToken"
   | "refreshAuthToken"
   | "checkAndRefreshTokenIfNeeded"
@@ -277,7 +297,10 @@ const getInitialState = (): Omit<
     unreadCounts: {},
     hasEverUsedChats: false,
     isSidebarVisible: true,
+    isChannelsOpen: true,
+    isPrivateOpen: true,
     fontSize: 13, // Default font size
+    messageRenderLimit: 50,
   };
 };
 
@@ -463,25 +486,123 @@ export const useChatsStore = create<ChatsStoreState>()(
         addMessageToRoom: (roomId, message) => {
           set((state) => {
             const existingMessages = state.roomMessages[roomId] || [];
-            // Avoid duplicates from Pusher echos or optimistic updates
-            if (existingMessages.some((m) => m.id === message.id)) {
-              return {}; // No change needed
+
+            // Normalize incoming content to match optimistic content
+            const incomingContent = decodeHtmlEntities(
+              String((message as unknown as { content?: string }).content || "")
+            );
+            const incoming: ChatMessage = {
+              ...(message as ChatMessage),
+              content: incomingContent,
+            };
+
+            // If this exact server message already exists, skip
+            if (existingMessages.some((m) => m.id === incoming.id)) {
+              return {};
             }
-            // Handle potential replacement of temp message ID if server ID matches
-            const tempIdPattern = /^temp_/; // Or use the actual temp ID if passed
-            const messagesWithoutTemp = existingMessages.filter(
+
+            // Prefer replacing by clientId when provided by the server
+            const incomingClientId = (incoming as Partial<ChatMessage>)
+              .clientId as string | undefined;
+            if (incomingClientId) {
+              const idxByClientId = existingMessages.findIndex(
+                (m) =>
+                  m.id === incomingClientId || m.clientId === incomingClientId
+              );
+              if (idxByClientId !== -1) {
+                const tempMsg = existingMessages[idxByClientId];
+                const replaced = {
+                  ...incoming,
+                  clientId: tempMsg.clientId || tempMsg.id,
+                } as ChatMessage;
+                const updated = [...existingMessages];
+                updated[idxByClientId] = replaced;
+                return {
+                  roomMessages: {
+                    ...state.roomMessages,
+                    [roomId]: updated.sort((a, b) => a.timestamp - b.timestamp),
+                  },
+                };
+              }
+            }
+
+            // Fallback: replace a temp message by matching username + content (decoded)
+            const tempIndex = existingMessages.findIndex(
               (m) =>
-                !(
-                  tempIdPattern.test(m.id) &&
-                  m.content === message.content &&
-                  m.username === message.username
-                )
+                m.id.startsWith("temp_") &&
+                m.username === incoming.username &&
+                m.content === incoming.content
             );
 
+            if (tempIndex !== -1) {
+              const tempMsg = existingMessages[tempIndex];
+              const replaced = {
+                ...incoming,
+                clientId: tempMsg.clientId || tempMsg.id, // preserve stable client key
+              } as ChatMessage;
+              const updated = [...existingMessages];
+              updated[tempIndex] = replaced; // replace in place to minimise list churn
+              return {
+                roomMessages: {
+                  ...state.roomMessages,
+                  [roomId]: updated.sort((a, b) => a.timestamp - b.timestamp),
+                },
+              };
+            }
+
+            // Second fallback: replace the most recent temp message from same user within time window
+            // This handles cases where server sanitizes content (e.g., profanity filter) so content differs
+            const WINDOW_MS = 5000; // 5s safety window
+            const incomingTs = Number(
+              (incoming as unknown as { timestamp: number }).timestamp
+            );
+            const candidateIndexes: number[] = [];
+            existingMessages.forEach((m, idx) => {
+              if (
+                m.id.startsWith("temp_") &&
+                m.username === incoming.username
+              ) {
+                const dt = Math.abs(Number(m.timestamp) - incomingTs);
+                if (Number.isFinite(dt) && dt <= WINDOW_MS)
+                  candidateIndexes.push(idx);
+              }
+            });
+            if (candidateIndexes.length > 0) {
+              // Choose the closest in time
+              let bestIdx = candidateIndexes[0];
+              let bestDt = Math.abs(
+                Number(existingMessages[bestIdx].timestamp) - incomingTs
+              );
+              for (let i = 1; i < candidateIndexes.length; i++) {
+                const idx = candidateIndexes[i];
+                const dt = Math.abs(
+                  Number(existingMessages[idx].timestamp) - incomingTs
+                );
+                if (dt < bestDt) {
+                  bestIdx = idx;
+                  bestDt = dt;
+                }
+              }
+              const tempMsg = existingMessages[bestIdx];
+              const replaced = {
+                ...incoming,
+                clientId: tempMsg.clientId || tempMsg.id,
+              } as ChatMessage;
+              const updated = [...existingMessages];
+              updated[bestIdx] = replaced;
+              return {
+                roomMessages: {
+                  ...state.roomMessages,
+                  [roomId]: updated.sort((a, b) => a.timestamp - b.timestamp),
+                },
+              };
+            }
+
+            // No optimistic message to replace – append normally
             return {
               roomMessages: {
                 ...state.roomMessages,
-                [roomId]: [...messagesWithoutTemp, message].sort(
+                [roomId]: [...existingMessages, incoming].sort(
                   (a, b) => a.timestamp - b.timestamp
                 ),
               },
@@ -518,6 +639,10 @@ export const useChatsStore = create<ChatsStoreState>()(
           set((state) => ({
             isSidebarVisible: !state.isSidebarVisible,
           })),
+        toggleChannelsOpen: () =>
+          set((state) => ({ isChannelsOpen: !state.isChannelsOpen })),
+        togglePrivateOpen: () =>
+          set((state) => ({ isPrivateOpen: !state.isPrivateOpen })),
         setFontSize: (sizeOrFn) =>
           set((state) => ({
             fontSize:
@@ -525,6 +650,8 @@ export const useChatsStore = create<ChatsStoreState>()(
                 ? sizeOrFn(state.fontSize)
                 : sizeOrFn,
           })),
+        setMessageRenderLimit: (limit: number) =>
+          set(() => ({ messageRenderLimit: Math.max(20, Math.floor(limit)) })),
         ensureAuthToken: async () => {
           const currentUsername = get().username;
           const currentToken = get().authToken;
@@ -559,6 +686,12 @@ export const useChatsStore = create<ChatsStoreState>()(
                 method: "POST",
                 headers: {
                   "Content-Type": "application/json",
+                  ...(currentToken
+                    ? {
+                        Authorization: `Bearer ${currentToken}`,
+                        "X-Username": currentUsername,
+                      }
+                    : {}),
                 },
                 body: JSON.stringify({ username: currentUsername }),
               }
@@ -573,6 +706,8 @@ export const useChatsStore = create<ChatsStoreState>()(
               // Save token creation time
               saveTokenRefreshTime(currentUsername);
               return { ok: true };
+            } else if (response.status === 401) {
+              return { ok: false, error: "Authentication required" };
             } else if (response.status === 409) {
               // Token already exists on server, this shouldn't happen but handle it
               console.warn(
@@ -862,6 +997,7 @@ export const useChatsStore = create<ChatsStoreState>()(
               const fetchedMessages: ChatMessage[] = (data.messages || [])
                 .map((msg: ApiMessage) => ({
                   ...msg,
+                  content: decodeHtmlEntities(String(msg.content || "")),
                   timestamp:
                     typeof msg.timestamp === "string" ||
                     typeof msg.timestamp === "number"
@@ -872,12 +1008,33 @@ export const useChatsStore = create<ChatsStoreState>()(
                   (a: ChatMessage, b: ChatMessage) => a.timestamp - b.timestamp
                 );
 
-              set((state) => ({
-                roomMessages: {
-                  ...state.roomMessages,
-                  [roomId]: fetchedMessages,
-                },
-              }));
+              // Merge with any existing messages to avoid race conditions with realtime pushes
+              set((state) => {
+                const existing = state.roomMessages[roomId] || [];
+                const byId = new Map<string, ChatMessage>();
+                // Seed with existing (preserve temp messages and clientId associations)
+                for (const m of existing) {
+                  byId.set(m.id, m);
+                }
+                // Overlay fetched server messages, preserving clientId when present
+                for (const m of fetchedMessages) {
+                  const prev = byId.get(m.id);
+                  if (prev && prev.clientId) {
+                    byId.set(m.id, { ...m, clientId: prev.clientId });
+                  } else {
+                    byId.set(m.id, m);
+                  }
+                }
+                const merged = Array.from(byId.values()).sort(
+                  (a, b) => a.timestamp - b.timestamp
+                );
+                return {
+                  roomMessages: {
+                    ...state.roomMessages,
+                    [roomId]: merged,
+                  },
+                };
+              });
 
               return { ok: true };
             }
@@ -921,34 +1078,42 @@ export const useChatsStore = create<ChatsStoreState>()(
             const data = await response.json();
             if (data.messagesMap) {
               // Process and sort messages for each room like fetchMessagesForRoom does
-              const processedMessagesMap: Record<string, ChatMessage[]> = {};
+              set((state) => {
+                const nextRoomMessages = { ...state.roomMessages };
 
-              Object.entries(data.messagesMap).forEach(([roomId, messages]) => {
-                const processedMessages: ChatMessage[] = (
-                  messages as ApiMessage[]
-                )
-                  .map((msg: ApiMessage) => ({
-                    ...msg,
-                    timestamp:
-                      typeof msg.timestamp === "string" ||
-                      typeof msg.timestamp === "number"
-                        ? new Date(msg.timestamp).getTime()
-                        : msg.timestamp,
-                  }))
-                  .sort(
-                    (a: ChatMessage, b: ChatMessage) =>
-                      a.timestamp - b.timestamp
-                  );
+                Object.entries(data.messagesMap).forEach(
+                  ([roomId, messages]) => {
+                    const processed: ChatMessage[] = (messages as ApiMessage[])
+                      .map((msg) => ({
+                        ...msg,
+                        content: decodeHtmlEntities(String(msg.content || "")),
+                        timestamp:
+                          typeof msg.timestamp === "string" ||
+                          typeof msg.timestamp === "number"
+                            ? new Date(msg.timestamp).getTime()
+                            : msg.timestamp,
+                      }))
+                      .sort((a, b) => a.timestamp - b.timestamp);
 
-                processedMessagesMap[roomId] = processedMessages;
+                    const existing = nextRoomMessages[roomId] || [];
+                    const byId = new Map<string, ChatMessage>();
+                    for (const m of existing) byId.set(m.id, m);
+                    for (const m of processed) {
+                      const prev = byId.get(m.id);
+                      if (prev && prev.clientId) {
+                        byId.set(m.id, { ...m, clientId: prev.clientId });
+                      } else {
+                        byId.set(m.id, m);
+                      }
+                    }
+                    nextRoomMessages[roomId] = Array.from(byId.values()).sort(
+                      (a, b) => a.timestamp - b.timestamp
+                    );
+                  }
+                );
+
+                return { roomMessages: nextRoomMessages };
               });
-
-              set((state) => ({
-                roomMessages: {
-                  ...state.roomMessages,
-                  ...processedMessagesMap,
-                },
-              }));
 
               return { ok: true };
             }
@@ -1155,6 +1320,7 @@ export const useChatsStore = create<ChatsStoreState>()(
           const tempId = `temp_${Math.random().toString(36).substring(2, 9)}`;
           const optimisticMessage: ChatMessage = {
             id: tempId,
+            clientId: tempId,
             roomId,
             username,
             content: content.trim(),
@@ -1184,6 +1350,7 @@ export const useChatsStore = create<ChatsStoreState>()(
                       roomId,
                       username,
                       content: content.trim(),
+                      clientId: optimisticMessage.clientId, // include for server echo if supported
                     }),
                   },
                   get().refreshAuthToken
@@ -1195,6 +1362,7 @@ export const useChatsStore = create<ChatsStoreState>()(
                     roomId,
                     username,
                     content: content.trim(),
+                    clientId: optimisticMessage.clientId,
                   }),
                 });
 
@@ -1219,10 +1387,34 @@ export const useChatsStore = create<ChatsStoreState>()(
             return { ok: false, error: "Network error. Please try again." };
           }
         },
-        createUser: async (username: string, password?: string) => {
+        createUser: async (username: string, password: string) => {
           const trimmedUsername = username.trim();
           if (!trimmedUsername) {
             return { ok: false, error: "Username cannot be empty" };
+          }
+
+          // Client-side validation mirroring server rules to provide instant feedback
+          const isValid = /^[a-z](?:[a-z0-9]|[-_](?=[a-z0-9])){2,29}$/i.test(
+            trimmedUsername
+          );
+          if (!isValid) {
+            return {
+              ok: false,
+              error:
+                "Invalid username: use 3-30 letters/numbers; '-' or '_' allowed between characters; no spaces or symbols",
+            };
+          }
+
+          // Require password client-side and enforce minimum length consistent with server
+          if (!password || password.trim().length === 0) {
+            return { ok: false, error: "Password is required" };
+          }
+          const PASSWORD_MIN_LENGTH = 8; // Keep in sync with server
+          if (password.length < PASSWORD_MIN_LENGTH) {
+            return {
+              ok: false,
+              error: `Password must be at least ${PASSWORD_MIN_LENGTH} characters`,
+            };
           }
 
           try {
@@ -1301,6 +1493,8 @@ export const useChatsStore = create<ChatsStoreState>()(
         hasPassword: state.hasPassword, // Persist password status
         currentRoomId: state.currentRoomId,
         isSidebarVisible: state.isSidebarVisible,
+        isChannelsOpen: state.isChannelsOpen,
+        isPrivateOpen: state.isPrivateOpen,
         rooms: state.rooms, // Persist rooms list
         roomMessages: state.roomMessages, // Persist room messages cache
         fontSize: state.fontSize, // Persist font size

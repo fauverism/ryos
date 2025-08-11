@@ -24,10 +24,19 @@ import { createPortal } from "react-dom";
 import { LyricsDisplay } from "./LyricsDisplay";
 import { useLyrics } from "@/hooks/useLyrics";
 import { useLibraryUpdateChecker } from "../hooks/useLibraryUpdateChecker";
+import { useThemeStore } from "@/stores/useThemeStore";
+import { LyricsAlignment, KoreanDisplay } from "@/types/lyrics";
+import { isMobileSafari } from "@/utils/device";
+// Globe icon removed; using text label "Aあ" for translate
 
 // Add this component definition before the IpodAppComponent
 interface FullScreenPortalProps {
-  children: React.ReactNode;
+  children:
+    | React.ReactNode
+    | ((ctx: {
+        controlsVisible: boolean;
+        isLangMenuOpen: boolean;
+      }) => React.ReactNode);
   onClose: () => void;
   togglePlay: () => void;
   nextTrack: () => void;
@@ -37,6 +46,15 @@ interface FullScreenPortalProps {
   registerActivity: () => void;
   isPlaying: boolean;
   statusMessage: string | null;
+  // Fullscreen lyrics controls
+  currentTranslationCode: string | null;
+  onSelectTranslation: (code: string | null) => void;
+  currentAlignment: import("@/types/lyrics").LyricsAlignment;
+  onCycleAlignment: () => void;
+  currentKoreanDisplay: import("@/types/lyrics").KoreanDisplay;
+  onToggleKoreanDisplay: () => void;
+  // Player ref for mobile Safari handling
+  fullScreenPlayerRef: React.RefObject<ReactPlayer>;
 }
 
 function FullScreenPortal({
@@ -50,11 +68,66 @@ function FullScreenPortal({
   registerActivity,
   isPlaying,
   statusMessage,
+  currentTranslationCode,
+  onSelectTranslation,
+  currentAlignment,
+  onCycleAlignment,
+  currentKoreanDisplay,
+  onToggleKoreanDisplay,
+  fullScreenPlayerRef,
 }: FullScreenPortalProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const [isLangMenuOpen, setIsLangMenuOpen] = useState(false);
+  const [showControls, setShowControls] = useState(true);
+  const hideControlsTimeoutRef = useRef<number | null>(null);
+  // Removed pointer coarse check; controls now autohide on all devices
+  
+  // Track if user has interacted to enable gesture handling after first interaction
+  const [hasUserInteracted, setHasUserInteracted] = useState(false);
+  
+  // Detect mobile Safari for gesture control
+  const isMobileSafariDevice = useMemo(() => isMobileSafari(), []);
+
+  // Helper function to get actual player playing state
+  const getActualPlayerState = useCallback(() => {
+    const internalPlayer = fullScreenPlayerRef?.current?.getInternalPlayer?.();
+    if (internalPlayer && typeof internalPlayer.getPlayerState === 'function') {
+      const playerState = internalPlayer.getPlayerState();
+      // YouTube player states: -1 (unstarted), 0 (ended), 1 (playing), 2 (paused), 3 (buffering), 5 (video cued)
+      return playerState === 1;
+    }
+    return false;
+  }, [fullScreenPlayerRef]);
+
+  // Helper function to restart the auto-hide timer
+  const restartAutoHideTimer = useCallback(() => {
+    setShowControls(true);
+    if (hideControlsTimeoutRef.current) {
+      clearTimeout(hideControlsTimeoutRef.current);
+    }
+    // Only start hide timer when playing and menu is closed
+    const actuallyPlaying = getActualPlayerState();
+    if (actuallyPlaying && !isLangMenuOpen) {
+      hideControlsTimeoutRef.current = window.setTimeout(() => {
+        setShowControls(false);
+      }, 2000);
+    }
+  }, [getActualPlayerState, isLangMenuOpen]);
 
   // Use refs to store the latest values, avoiding stale closures
-  const handlersRef = useRef({
+  const handlersRef = useRef<{
+    onClose: () => void;
+    togglePlay: () => void;
+    nextTrack: () => void;
+    previousTrack: () => void;
+    seekTime: (delta: number) => void;
+    showStatus: (message: string) => void;
+    registerActivity: () => void;
+    onSelectTranslation: (code: string | null) => void;
+    onCycleAlignment: () => void;
+    onToggleKoreanDisplay: () => void;
+    setIsLangMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  }>({
     onClose,
     togglePlay,
     nextTrack,
@@ -62,6 +135,10 @@ function FullScreenPortal({
     seekTime,
     showStatus,
     registerActivity,
+    onSelectTranslation,
+    onCycleAlignment,
+    onToggleKoreanDisplay,
+    setIsLangMenuOpen,
   });
 
   // Update refs whenever props change
@@ -74,6 +151,11 @@ function FullScreenPortal({
       seekTime,
       showStatus,
       registerActivity,
+      // passthroughs for overlay controls
+      onSelectTranslation,
+      onCycleAlignment,
+      onToggleKoreanDisplay,
+      setIsLangMenuOpen,
     };
   }, [
     onClose,
@@ -83,6 +165,9 @@ function FullScreenPortal({
     seekTime,
     showStatus,
     registerActivity,
+    onSelectTranslation,
+    onCycleAlignment,
+    onToggleKoreanDisplay,
   ]);
 
   // Touch handling for swipe gestures (left/right: navigate tracks, down: close fullscreen)
@@ -95,16 +180,43 @@ function FullScreenPortal({
 
   // Stable event handlers using refs (no dependencies to avoid re-rendering)
   const handleTouchStart = useCallback((e: TouchEvent) => {
+    // Don't handle touches on toolbar elements
+    const target = e.target as HTMLElement;
+    if (target.closest('[data-toolbar]')) {
+      return;
+    }
+    
+    // Track user interaction
+    if (!hasUserInteracted) {
+      setHasUserInteracted(true);
+    }
+    
     const touch = e.touches[0];
     touchStartRef.current = {
       x: touch.clientX,
       y: touch.clientY,
       time: Date.now(),
     };
-  }, []);
+  }, [hasUserInteracted]);
 
   const handleTouchEnd = useCallback((e: TouchEvent) => {
     if (!touchStartRef.current) return;
+
+    // Don't handle touches on toolbar elements
+    const target = e.target as HTMLElement;
+    if (target.closest('[data-toolbar]')) {
+      touchStartRef.current = null;
+      return;
+    }
+
+    // On mobile Safari, when not playing and after first interaction, 
+    // disable gesture handling to let YouTube player be interactive
+    const shouldDisableGestures = isMobileSafariDevice && !isPlaying && hasUserInteracted;
+    
+    if (shouldDisableGestures) {
+      touchStartRef.current = null;
+      return;
+    }
 
     const touch = e.changedTouches[0];
     const deltaX = touch.clientX - touchStartRef.current.x;
@@ -168,7 +280,7 @@ function FullScreenPortal({
     }
 
     touchStartRef.current = null;
-  }, []);
+  }, [isMobileSafariDevice, isPlaying, hasUserInteracted]);
 
   // Effect to request fullscreen when component mounts
   useEffect(() => {
@@ -183,6 +295,52 @@ function FullScreenPortal({
 
     return () => clearTimeout(timeoutId);
   }, []);
+
+  // Translation languages (same set as menu bar)
+  const translationLanguages = useMemo(
+    () => [
+      { label: "Original", code: null as string | null },
+      { label: "English", code: "en" },
+      { label: "中文", code: "zh-TW" },
+      { label: "日本語", code: "ja" },
+      { label: "한국어", code: "ko" },
+      { label: "Español", code: "es" },
+      { label: "Français", code: "fr" },
+      { label: "Deutsch", code: "de" },
+      { label: "Português", code: "pt" },
+      { label: "Italiano", code: "it" },
+      { label: "Русский", code: "ru" },
+    ],
+    []
+  );
+
+  const translationBadge = useMemo(() => {
+    if (!currentTranslationCode) return null;
+    switch (currentTranslationCode) {
+      case "zh-TW":
+        return "中";
+      case "en":
+        return "En";
+      case "ja":
+        return "日";
+      case "ko":
+        return "한";
+      case "es":
+        return "Es"; // Español
+      case "fr":
+        return "Fr";
+      case "de":
+        return "De"; // Deutsch
+      case "pt":
+        return "Pt";
+      case "it":
+        return "It";
+      case "ru":
+        return "Ru";
+      default:
+        return currentTranslationCode[0]?.toUpperCase() ?? "?";
+    }
+  }, [currentTranslationCode]);
 
   // Effect to set up touch event listeners for swipe gestures
   // Now with stable handlers that don't change
@@ -200,6 +358,68 @@ function FullScreenPortal({
     };
   }, []); // Empty dependency array - handlers are stable
 
+  // Auto-hide controls after inactivity (desktop and mobile). Always visible when paused.
+  useEffect(() => {
+    const handleActivity = () => {
+      // Track user interaction
+      if (!hasUserInteracted) {
+        setHasUserInteracted(true);
+      }
+      
+      // Get actual player state for activity handling
+      const actuallyPlaying = getActualPlayerState();
+      
+      // On mobile Safari, when not playing and after first interaction,
+      // don't register activity to avoid interfering with YouTube player
+      const shouldSkipActivity = isMobileSafariDevice && !actuallyPlaying && hasUserInteracted;
+      
+      if (!shouldSkipActivity) {
+        handlersRef.current.registerActivity();
+      }
+      
+      setShowControls(true);
+      if (hideControlsTimeoutRef.current) {
+        clearTimeout(hideControlsTimeoutRef.current);
+      }
+      // Only start hide timer when playing and menu is closed
+      if (actuallyPlaying && !isLangMenuOpen) {
+        hideControlsTimeoutRef.current = window.setTimeout(() => {
+          setShowControls(false);
+        }, 2000);
+      }
+    };
+
+    // Show when menu opens or when paused
+    const actuallyPlaying = getActualPlayerState();
+    if (isLangMenuOpen || !actuallyPlaying) setShowControls(true);
+
+    window.addEventListener("mousemove", handleActivity, { passive: true });
+    window.addEventListener("keydown", handleActivity);
+    // Tap anywhere to reveal on touch devices
+    window.addEventListener("touchstart", handleActivity, { passive: true });
+    // Fallback for non-touch clicks
+    window.addEventListener("click", handleActivity, { passive: true });
+
+    // Prime the timer once on mount
+    const actuallyPlayingOnMount = getActualPlayerState();
+    if (!actuallyPlayingOnMount) {
+      setShowControls(true);
+    } else {
+      handleActivity();
+    }
+
+    return () => {
+      window.removeEventListener("mousemove", handleActivity as any);
+      window.removeEventListener("keydown", handleActivity as any);
+      window.removeEventListener("touchstart", handleActivity as any);
+      window.removeEventListener("click", handleActivity as any);
+      if (hideControlsTimeoutRef.current) {
+        clearTimeout(hideControlsTimeoutRef.current);
+        hideControlsTimeoutRef.current = null;
+      }
+    };
+  }, [isLangMenuOpen, isPlaying, hasUserInteracted, isMobileSafariDevice, getActualPlayerState]);
+
   // Close full screen with Escape key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -211,7 +431,7 @@ function FullScreenPortal({
       } else if (e.key === " ") {
         e.preventDefault(); // Prevent scrolling if space is pressed
         handlers.togglePlay();
-        handlers.showStatus(isPlaying ? "❙ ❙" : "▶");
+        handlers.showStatus(isPlaying ? "⏸" : "▶");
       } else if (e.key === "ArrowLeft") {
         // Seek backward instead of previous track
         handlers.seekTime(-5);
@@ -258,31 +478,57 @@ function FullScreenPortal({
   return createPortal(
     <div
       ref={containerRef}
-      className="fixed inset-0 z-[9999] bg-black select-none"
+      className="ipod-force-font fixed inset-0 z-[9999] bg-black select-none flex flex-col"
+      onClick={(e) => {
+        // Don't handle clicks that originate from toolbar elements
+        const target = e.target as HTMLElement;
+        if (target.closest('[data-toolbar]')) {
+          return;
+        }
+        
+        // Track user interaction
+        if (!hasUserInteracted) {
+          setHasUserInteracted(true);
+        }
+        
+        // Get the actual playing state from the fullscreen player
+        const actuallyPlaying = getActualPlayerState();
+        
+        // On mobile Safari, when not playing and after first interaction,
+        // disable tap-to-play to let YouTube player be interactive
+        const shouldDisableClick = isMobileSafariDevice && !actuallyPlaying && hasUserInteracted;
+        
+        if (!shouldDisableClick && !actuallyPlaying) {
+          const handlers = handlersRef.current;
+          handlers.registerActivity();
+          handlers.togglePlay();
+          handlers.showStatus("▶");
+        }
+        
+        // Special case: On mobile Safari, if we just entered fullscreen and expect to be playing
+        // but the fullscreen player hasn't started yet, allow tap to start playback
+        if (isMobileSafariDevice && isPlaying && hasUserInteracted) {
+          // Check if the fullscreen player is actually playing
+          const internalPlayer = fullScreenPlayerRef?.current?.getInternalPlayer?.();
+          if (internalPlayer && typeof internalPlayer.getPlayerState === 'function') {
+            const playerState = internalPlayer.getPlayerState();
+            // YouTube player states: -1 (unstarted), 0 (ended), 1 (playing), 2 (paused), 3 (buffering), 5 (video cued)
+            if (playerState !== 1) { // Not playing
+              const handlers = handlersRef.current;
+              handlers.registerActivity();
+              // Force start playback
+              if (typeof internalPlayer.playVideo === 'function') {
+                internalPlayer.playVideo();
+                handlers.showStatus("▶");
+              }
+            }
+          }
+        }
+      }}
     >
-      <div className="absolute top-6 right-6 z-[10001] pointer-events-auto">
-        <button
-          onClick={onClose}
-          className="rounded-full backdrop-blur-sm bg-neutral-800/20 p-2 transition-all duration-200 text-white/40 hover:text-white hover:bg-neutral-900 focus:outline-none"
-        >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            width="24"
-            height="24"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <line x1="18" y1="6" x2="6" y2="18"></line>
-            <line x1="6" y1="6" x2="18" y2="18"></line>
-          </svg>
-        </button>
-      </div>
+      {/* Toolbar moved into normal flow below children */}
 
-      {/* Status Display */}
+      {/* Status Display - top right with minimal safe-area offsets */}
       <AnimatePresence>
         {statusMessage && (
           <motion.div
@@ -292,17 +538,20 @@ function FullScreenPortal({
             exit={{ opacity: 0 }}
             transition={{ duration: 0.2 }}
           >
-            <div className="absolute md:top-24 md:left-24 top-8 left-8 pointer-events-none">
+            <div
+              className="absolute pointer-events-none"
+              style={{
+                top: "calc(max(env(safe-area-inset-top), 0.75rem) + clamp(1rem, 6dvh, 3rem))",
+                left: "calc(max(env(safe-area-inset-left), 0.75rem) + clamp(1rem, 6dvw, 4rem))",
+              }}
+            >
               <div className="relative">
                 <div className="font-chicago text-white text-[min(5vw,5vh)] relative z-10">
                   {statusMessage}
                 </div>
                 <div
                   className="font-chicago text-black text-[min(5vw,5vh)] absolute inset-0"
-                  style={{
-                    WebkitTextStroke: "5px black",
-                    textShadow: "none",
-                  }}
+                  style={{ WebkitTextStroke: "5px black", textShadow: "none" }}
                 >
                   {statusMessage}
                 </div>
@@ -312,7 +561,283 @@ function FullScreenPortal({
         )}
       </AnimatePresence>
 
-      {children}
+      <div className="flex-1 min-h-0">
+        {typeof children === "function"
+          ? (
+              children as (ctx: {
+                controlsVisible: boolean;
+                isLangMenuOpen: boolean;
+              }) => React.ReactNode
+            )({
+              controlsVisible: showControls || isLangMenuOpen || !getActualPlayerState(),
+              isLangMenuOpen,
+            })
+          : children}
+      </div>
+
+      {/* Inline toolbar below lyrics, centered */}
+      <div
+        data-toolbar
+        className={cn(
+          "w-full flex justify-center z-[10001] transition-opacity duration-200",
+          showControls || isLangMenuOpen || !getActualPlayerState()
+            ? "opacity-100 pointer-events-auto"
+            : "opacity-0 pointer-events-none"
+        )}
+        style={{
+          paddingBottom:
+            "calc(max(env(safe-area-inset-bottom), 0.75rem) + clamp(1rem, 6dvh, 4rem))",
+        }}
+        onClick={(e) => {
+          // Ensure toolbar clicks don't bubble up to container
+          e.stopPropagation();
+          // Restart auto-hide timer when tapping toolbar in fullscreen
+          restartAutoHideTimer();
+        }}
+      >
+        <div className="relative">
+          <div className="bg-neutral-800/35 border border-white/10 backdrop-blur-sm rounded-full shadow-lg flex items-center gap-1 md:gap-2 px-2 py-1 font-geneva-12">
+            {/* Transport controls */}
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                registerActivity();
+                previousTrack();
+                setTimeout(() => {
+                  const currentTrackIndex =
+                    useIpodStore.getState().currentIndex;
+                  const currentTrack =
+                    useIpodStore.getState().tracks[currentTrackIndex];
+                  if (currentTrack) {
+                    const artistInfo = currentTrack.artist
+                      ? ` - ${currentTrack.artist}`
+                      : "";
+                    showStatus(`⏮ ${currentTrack.title}${artistInfo}`);
+                  }
+                }, 100);
+              }}
+              aria-label="Previous track"
+              className="w-9 h-9 md:w-12 md:h-12 flex items-center justify-center rounded-full text-white/70 hover:text-white hover:bg-white/10 transition-colors focus:outline-none"
+              title="Previous"
+            >
+              <span className="text-[18px] md:text-[22px]">⏮</span>
+            </button>
+
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                registerActivity();
+                const wasPlaying = getActualPlayerState();
+                togglePlay();
+                // Use actual player state for status message
+                const actuallyPlaying = getActualPlayerState();
+                showStatus(actuallyPlaying ? "⏸" : "▶");
+                // Restart auto-hide timer when switching from pause to play
+                if (!wasPlaying) {
+                  setTimeout(() => restartAutoHideTimer(), 100);
+                }
+              }}
+              aria-label="Play/Pause"
+              className="w-9 h-9 md:w-12 md:h-12 flex items-center justify-center rounded-full text-white/70 hover:text-white hover:bg-white/10 transition-colors focus:outline-none"
+              title="Play/Pause"
+            >
+              <span className="text-[18px] md:text-[22px]">
+                {getActualPlayerState() ? "⏸" : "▶"}
+              </span>
+            </button>
+
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                registerActivity();
+                nextTrack();
+                setTimeout(() => {
+                  const currentTrackIndex =
+                    useIpodStore.getState().currentIndex;
+                  const currentTrack =
+                    useIpodStore.getState().tracks[currentTrackIndex];
+                  if (currentTrack) {
+                    const artistInfo = currentTrack.artist
+                      ? ` - ${currentTrack.artist}`
+                      : "";
+                    showStatus(`⏭ ${currentTrack.title}${artistInfo}`);
+                  }
+                }, 100);
+              }}
+              aria-label="Next track"
+              className="w-9 h-9 md:w-12 md:h-12 flex items-center justify-center rounded-full text-white/70 hover:text-white hover:bg-white/10 transition-colors focus:outline-none"
+              title="Next"
+            >
+              <span className="text-[18px] md:text-[22px]">⏭</span>
+            </button>
+
+            {/* Layout button */}
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                registerActivity();
+                onCycleAlignment();
+              }}
+              aria-label="Cycle lyric layout"
+              className="w-9 h-9 md:w-12 md:h-12 flex items-center justify-center rounded-full text-white/70 hover:text-white hover:bg-white/10 transition-colors focus:outline-none"
+              title={currentAlignment}
+            >
+              {currentAlignment === "focusThree" ? (
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="22"
+                  height="22"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="md:w-[26px] md:h-[26px]"
+                >
+                  <line x1="6" y1="6" x2="18" y2="6" />
+                  <line x1="4" y1="12" x2="20" y2="12" />
+                  <line x1="6" y1="18" x2="18" y2="18" />
+                </svg>
+              ) : currentAlignment === "center" ? (
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="22"
+                  height="22"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="md:w-[26px] md:h-[26px]"
+                >
+                  <line x1="6" y1="12" x2="18" y2="12" />
+                </svg>
+              ) : (
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="22"
+                  height="22"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="md:w-[26px] md:h-[26px]"
+                >
+                  <line x1="4" y1="8" x2="13" y2="8" />
+                  <line x1="11" y1="16" x2="20" y2="16" />
+                </svg>
+              )}
+            </button>
+
+            {/* Hangul toggle */}
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                registerActivity();
+                onToggleKoreanDisplay();
+              }}
+              aria-label="Toggle Hangul / Romanization"
+              className="w-9 h-9 md:w-12 md:h-12 flex items-center justify-center rounded-full text-white/70 hover:text-white hover:bg-white/10 transition-colors focus:outline-none"
+            >
+              <span className="text-[16px] md:text-[18px]">
+                {currentKoreanDisplay === "romanized" ? "Ko" : "한"}
+              </span>
+            </button>
+
+            {/* Translate button */}
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                setIsLangMenuOpen((v) => !v);
+                registerActivity();
+              }}
+              aria-label="Translate lyrics"
+              className="w-9 h-9 md:w-12 md:h-12 flex items-center justify-center rounded-full text-white/70 hover:text-white hover:bg-white/10 transition-colors focus:outline-none"
+            >
+              {translationBadge ? (
+                <span className="inline-flex items-center justify-center w-[24px] h-[24px] md:w-[28px] md:h-[28px] leading-none text-[16px] md:text-[18px]">
+                  {translationBadge}
+                </span>
+              ) : (
+                <span className="inline-flex items-center justify-center w-[24px] h-[24px] md:w-[28px] md:h-[28px] leading-none text-[16px] md:text-[18px]">
+                  Aa
+                </span>
+              )}
+            </button>
+
+            {/* Close */}
+            <button
+              onClick={onClose}
+              className="w-9 h-9 md:w-12 md:h-12 flex items-center justify-center rounded-full text-white/70 hover:text-white hover:bg-white/10 transition-colors focus:outline-none"
+              aria-label="Close fullscreen"
+              title="Close"
+            >
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                width="22"
+                height="22"
+                className="md:w-[26px] md:h-[26px]"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <line x1="18" y1="6" x2="6" y2="18"></line>
+                <line x1="6" y1="6" x2="18" y2="18"></line>
+              </svg>
+            </button>
+          </div>
+
+          {/* Translation menu (opens upward above platter) */}
+          <AnimatePresence>
+            {isLangMenuOpen && (
+              <motion.div
+                initial={{ opacity: 0, y: -10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+                transition={{ duration: 0.15 }}
+                className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-64 max-h-[50vh] overflow-y-auto rounded-lg border border-white/10 bg-neutral-900/80 backdrop-blur-md shadow-xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="py-2">
+                  {translationLanguages.map((lang) => {
+                    const selected =
+                      currentTranslationCode === lang.code ||
+                      (!lang.code && !currentTranslationCode);
+                    return (
+                      <button
+                        key={lang.code || "off"}
+                        onClick={() => {
+                          handlersRef.current.onSelectTranslation(lang.code);
+                          handlersRef.current.setIsLangMenuOpen(false);
+                          handlersRef.current.registerActivity();
+                        }}
+                        className={cn(
+                          "w-full text-left px-4 py-2 text-[16px] font-geneva-12 transition-colors",
+                          selected
+                            ? "text-white bg-white/10"
+                            : "text-white/80 hover:text-white hover:bg-white/10"
+                        )}
+                      >
+                        <span className="inline-block w-4">
+                          {selected ? "✓" : ""}
+                        </span>
+                        <span>{lang.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+      </div>
     </div>,
     document.body
   );
@@ -427,6 +952,8 @@ export function IpodAppComponent({
 
   const [isAddingTrack, setIsAddingTrack] = useState(false);
   const [isShareDialogOpen, setIsShareDialogOpen] = useState(false);
+
+  // Always use rounded lyrics font in fullscreen
 
   const initialMenuMode = useMemo(() => {
     const storeState = useIpodStore.getState();
@@ -1062,9 +1589,8 @@ export function IpodAppComponent({
       if (existingTrackIndex !== -1) {
         toast.info(
           <>
-            Opened shared track. Press{' '}
-            <span className="font-chicago">⏯</span>
-            {' '}to start playing.
+            Opened shared track. Press <span className="font-chicago">⏯</span>{" "}
+            to start playing.
           </>
         );
         console.log(`[iPod] Video ID ${videoId} found in tracks. Playing.`);
@@ -1562,14 +2088,14 @@ export function IpodAppComponent({
 
   useEffect(() => {
     let timeoutId: number;
-    
+
     const handleResize = () => {
       if (!containerRef.current) return;
-      
+
       // Use requestAnimationFrame to ensure we get accurate measurements
       requestAnimationFrame(() => {
         if (!containerRef.current) return;
-        
+
         const containerWidth = containerRef.current.clientWidth;
         const containerHeight = containerRef.current.clientHeight;
         const baseWidth = 250;
@@ -1580,9 +2106,9 @@ export function IpodAppComponent({
         const heightScale = availableHeight / baseHeight;
         const newScale = Math.min(widthScale, heightScale, 2);
         const finalScale = Math.max(1, newScale);
-        
+
         // Only update if scale actually changed to prevent unnecessary re-renders
-        setScale(prevScale => {
+        setScale((prevScale) => {
           if (Math.abs(prevScale - finalScale) > 0.01) {
             return finalScale;
           }
@@ -1593,17 +2119,17 @@ export function IpodAppComponent({
 
     // Initial resize with a small delay to ensure DOM is ready
     timeoutId = window.setTimeout(handleResize, 10);
-    
+
     const resizeObserver = new ResizeObserver(() => {
       // Debounce resize events
       clearTimeout(timeoutId);
       timeoutId = window.setTimeout(handleResize, 10);
     });
-    
+
     if (containerRef.current) {
       resizeObserver.observe(containerRef.current);
     }
-    
+
     return () => {
       clearTimeout(timeoutId);
       resizeObserver.disconnect();
@@ -1646,9 +2172,26 @@ export function IpodAppComponent({
       if (isFullScreen) {
         // Entering fullscreen - sync from small player to fullscreen player
         const currentTime = playerRef.current?.getCurrentTime() || elapsedTime;
+        const wasPlaying = isPlaying;
+        
         // Small delay to ensure the fullscreen player is mounted
         setTimeout(() => {
-          fullScreenPlayerRef.current?.seekTo(currentTime);
+          if (fullScreenPlayerRef.current) {
+            fullScreenPlayerRef.current.seekTo(currentTime);
+            
+            // On mobile Safari, explicitly start playback if it was playing
+            // This handles the case where autoplay restrictions prevent automatic playback
+            if (wasPlaying && isIOSSafari && userHasInteractedRef.current) {
+              // Additional delay to ensure seeking is complete before starting playback
+              setTimeout(() => {
+                // Force play the fullscreen player
+                const internalPlayer = fullScreenPlayerRef.current?.getInternalPlayer?.();
+                if (internalPlayer && typeof internalPlayer.playVideo === 'function') {
+                  internalPlayer.playVideo();
+                }
+              }, 200);
+            }
+          }
         }, 100);
       } else {
         // Exiting fullscreen - sync from fullscreen player back to small player
@@ -1671,7 +2214,7 @@ export function IpodAppComponent({
       }
       prevFullScreenRef.current = isFullScreen;
     }
-  }, [isFullScreen, elapsedTime, isPlaying, setIsPlaying]);
+  }, [isFullScreen, elapsedTime, isPlaying, setIsPlaying, isIOSSafari]);
 
   // Add a seekTime function for fullscreen seeking
   const seekTime = useCallback(
@@ -1690,6 +2233,52 @@ export function IpodAppComponent({
     [showStatus]
   );
 
+  const currentTranslationCode =
+    lyricsTranslationRequest?.songId === tracks[currentIndex]?.id
+      ? lyricsTranslationRequest?.language ?? null
+      : null;
+
+  const handleSelectTranslation = useCallback(
+    (code: string | null) => {
+      const songId = tracks[currentIndex]?.id;
+      const setReq = useIpodStore.getState().setLyricsTranslationRequest;
+      if (code && songId) setReq(code, songId);
+      else setReq(null, null);
+    },
+    [tracks, currentIndex]
+  );
+
+  const cycleAlignment = useCallback(() => {
+    const store = useIpodStore.getState();
+    const curr = store.lyricsAlignment;
+    let next: LyricsAlignment;
+    if (curr === LyricsAlignment.FocusThree) next = LyricsAlignment.Center;
+    else if (curr === LyricsAlignment.Center)
+      next = LyricsAlignment.Alternating;
+    else next = LyricsAlignment.FocusThree;
+    store.setLyricsAlignment(next);
+    showStatus(
+      next === LyricsAlignment.FocusThree
+        ? "Layout: Focus"
+        : next === LyricsAlignment.Center
+        ? "Layout: Center"
+        : "Layout: Alternating"
+    );
+  }, [showStatus]);
+
+  const toggleKorean = useCallback(() => {
+    const store = useIpodStore.getState();
+    const curr = store.koreanDisplay;
+    const next =
+      curr === KoreanDisplay.Original
+        ? KoreanDisplay.Romanized
+        : KoreanDisplay.Original;
+    store.setKoreanDisplay(next);
+    showStatus(
+      next === KoreanDisplay.Romanized ? "Romanization On" : "Hangul On"
+    );
+  }, [showStatus]);
+
   // Add fullscreen change event handler
   useEffect(() => {
     const handleFullscreenChange = () => {
@@ -1706,22 +2295,28 @@ export function IpodAppComponent({
     };
   }, [isFullScreen, toggleFullScreen]);
 
+  const currentTheme = useThemeStore((state) => state.current);
+  const isXpTheme = currentTheme === "xp" || currentTheme === "win98";
+
+  const menuBar = (
+    <IpodMenuBar
+      onClose={onClose}
+      onShowHelp={() => setIsHelpDialogOpen(true)}
+      onShowAbout={() => setIsAboutDialogOpen(true)}
+      onClearLibrary={() => {
+        setIsConfirmClearOpen(true);
+      }}
+      onSyncLibrary={manualSync}
+      onAddTrack={() => setIsAddDialogOpen(true)}
+      onShareSong={handleShareSong}
+    />
+  );
+
   if (!isWindowOpen) return null;
 
   return (
     <>
-      <IpodMenuBar
-        onClose={onClose}
-        onShowHelp={() => setIsHelpDialogOpen(true)}
-        onShowAbout={() => setIsAboutDialogOpen(true)}
-        onClearLibrary={() => {
-          setIsConfirmClearOpen(true);
-        }}
-        onSyncLibrary={manualSync}
-        onAddTrack={() => setIsAddDialogOpen(true)}
-        onShareSong={handleShareSong}
-      />
-
+      {!isXpTheme && isForeground && menuBar}
       <WindowFrame
         title="iPod"
         onClose={onClose}
@@ -1732,32 +2327,33 @@ export function IpodAppComponent({
         instanceId={instanceId}
         onNavigateNext={onNavigateNext}
         onNavigatePrevious={onNavigatePrevious}
+        menuBar={isXpTheme ? menuBar : undefined}
       >
         <div
           ref={containerRef}
-          className="flex flex-col items-center justify-center w-full h-full bg-gradient-to-b from-gray-100/20 to-gray-300/20 backdrop-blur-lg p-4 select-none"
+          className="ipod-force-font flex flex-col items-center justify-center w-full h-full bg-gradient-to-b from-gray-100/20 to-gray-300/20 backdrop-blur-lg p-4 select-none"
           style={{
-            position: 'relative',
-            overflow: 'hidden',
-            contain: 'layout style paint'
+            position: "relative",
+            overflow: "hidden",
+            contain: "layout style paint",
           }}
         >
           <div
             className={cn(
-              "w-[250px] h-[400px] rounded-2xl shadow-xl border border-black/40 flex flex-col items-center p-4 pb-8",
+              "ipod-force-font w-[250px] h-[400px] rounded-2xl shadow-xl border border-black/40 flex flex-col items-center p-4 pb-8",
               theme === "classic" ? "bg-white/85" : "bg-black/85"
             )}
             style={{
               transform: `scale(${scale})`,
               transformOrigin: "center",
               transition: "transform 0.2s ease",
-              minWidth: '250px',
-              minHeight: '400px',
-              maxWidth: '250px',
-              maxHeight: '400px',
-              contain: 'layout style paint',
-              willChange: 'transform',
-              backfaceVisibility: 'hidden'
+              minWidth: "250px",
+              minHeight: "400px",
+              maxWidth: "250px",
+              maxHeight: "400px",
+              contain: "layout style paint",
+              willChange: "transform",
+              backfaceVisibility: "hidden",
             }}
           >
             <IpodScreen
@@ -1853,112 +2449,158 @@ export function IpodAppComponent({
             registerActivity={registerActivity}
             isPlaying={isPlaying}
             statusMessage={statusMessage}
+            currentTranslationCode={currentTranslationCode}
+            onSelectTranslation={handleSelectTranslation}
+            currentAlignment={lyricsAlignment}
+            onCycleAlignment={cycleAlignment}
+            currentKoreanDisplay={koreanDisplay}
+            onToggleKoreanDisplay={toggleKorean}
+            fullScreenPlayerRef={fullScreenPlayerRef}
           >
-            <div className="flex flex-col w-full h-full">
-              {/* The player and lyrics content */}
-              <div className="relative w-full h-full overflow-hidden">
+            {({ controlsVisible }) => (
+              <div className="flex flex-col w-full h-full">
                 {/* The player and lyrics content */}
-                <div className="w-full h-[calc(100%+230px)] mt-[-120px] relative">
-                  {tracks[currentIndex] && (
-                    <>
-                      <div
-                        className={`w-full h-full ${
-                          isPlaying && !isIOSSafari
-                            ? "pointer-events-none"
-                            : "pointer-events-auto"
-                        }`}
-                      >
-                        <ReactPlayer
-                          ref={fullScreenPlayerRef}
-                          url={tracks[currentIndex].url}
-                          playing={isPlaying && isFullScreen} // Only play when in fullscreen mode
-                          controls
-                          width="100%"
-                          height="100%"
-                          volume={
-                            ipodVolume * useAppStore.getState().masterVolume
-                          }
-                          loop={loopCurrent}
-                          onEnded={handleTrackEnd}
-                          onProgress={handleProgress}
-                          onDuration={handleDuration}
-                          onPlay={handlePlay}
-                          onPause={handlePause}
-                          onReady={handleReady}
-                          config={{
-                            youtube: {
-                              playerVars: {
-                                modestbranding: 1, // Minimal YouTube branding
-                                rel: 0, // Do not show related videos at the end
-                                showinfo: 0, // Hide video title
-                                iv_load_policy: 3, // Hide annotations
-                                cc_load_policy: 0, // Disable captions by default
-                                fs: 1, // Allow fullscreen toggle inside YouTube player
-                                playsinline: 1, // iOS inline playback
-                              },
-                            },
-                          }}
-                        />
-                      </div>
-
-                      {/* Dark overlay when lyrics are shown */}
-                      {showLyrics && tracks[currentIndex] && (
-                        <div className="absolute inset-0 bg-black/50 z-10 pointer-events-none" />
-                      )}
-
-                      {/* Lyrics Overlay */}
-                      {showLyrics && (
-                        <div className="absolute bottom-0 inset-0 pointer-events-none z-20">
-                          {/* Use the hook result from the top level */}
-                          <LyricsDisplay
-                            lines={fullScreenLyricsControls.lines}
-                            currentLine={fullScreenLyricsControls.currentLine}
-                            isLoading={fullScreenLyricsControls.isLoading}
-                            error={fullScreenLyricsControls.error}
-                            visible={true}
-                            videoVisible={true}
-                            alignment={lyricsAlignment}
-                            chineseVariant={chineseVariant}
-                            koreanDisplay={koreanDisplay}
-                            onAdjustOffset={(delta) => {
-                              // Update store with the adjusted offset
-                              useIpodStore
-                                .getState()
-                                .adjustLyricOffset(currentIndex, delta);
-
-                              // Display status message
-                              const newOffset =
-                                (tracks[currentIndex]?.lyricOffset ?? 0) +
-                                delta;
-                              const sign =
-                                newOffset > 0 ? "+" : newOffset < 0 ? "" : "";
-                              showStatus(
-                                `Offset ${sign}${(newOffset / 1000).toFixed(
-                                  2
-                                )}s`
-                              );
-
-                              // Force immediate update of lyrics display with new offset
-                              const updatedTime =
-                                elapsedTime + newOffset / 1000;
-                              fullScreenLyricsControls.updateCurrentTimeManually(
-                                updatedTime
-                              );
-                            }}
-                            isTranslating={
-                              fullScreenLyricsControls.isTranslating
+                <div className="relative w-full h-full overflow-visible">
+                  {/* The player and lyrics content */}
+                  <div
+                    className="w-full relative"
+                    style={{
+                      // Overscan the video vertically to crop out YouTube controls
+                      height: "calc(100% + clamp(200px, 30dvh, 360px))",
+                      transform: "translateY(-100px)",
+                    }}
+                  >
+                    {tracks[currentIndex] && (
+                      <>
+                        <div className={`w-full h-full pointer-events-none`}>
+                          <ReactPlayer
+                            ref={fullScreenPlayerRef}
+                            url={tracks[currentIndex].url}
+                            playing={isPlaying && isFullScreen} // Only play when in fullscreen mode
+                            controls
+                            width="100%"
+                            height="100%"
+                            volume={
+                              ipodVolume * useAppStore.getState().masterVolume
                             }
-                            textSizeClass="text-[min(8vw,8vh)]"
-                            interactive={isIOSSafari ? false : isPlaying}
-                            bottomPaddingClass="pb-42"
+                            loop={loopCurrent}
+                            onEnded={handleTrackEnd}
+                            onProgress={handleProgress}
+                            onDuration={handleDuration}
+                            onPlay={handlePlay}
+                            onPause={handlePause}
+                            onReady={handleReady}
+                            config={{
+                              youtube: {
+                                playerVars: {
+                                  modestbranding: 1, // Minimal YouTube branding
+                                  rel: 0, // Do not show related videos at the end
+                                  showinfo: 0, // Hide video title
+                                  iv_load_policy: 3, // Hide annotations
+                                  cc_load_policy: 0, // Disable captions by default
+                                  fs: 1, // Allow fullscreen toggle inside YouTube player
+                                  playsinline: 1, // iOS inline playback
+                                },
+                              },
+                            }}
                           />
                         </div>
-                      )}
-                    </>
-                  )}
+
+                        {/* Dark overlay when lyrics are shown */}
+                        {showLyrics && tracks[currentIndex] && (
+                          <div className="absolute inset-0 bg-black/50 z-10 pointer-events-none" />
+                        )}
+
+                        {/* Lyrics Overlay */}
+                        {showLyrics && (
+                          <div
+                            className="absolute bottom-0 inset-0 pointer-events-none z-20"
+                            style={{
+                              transform: controlsVisible
+                                ? "translateY(-3rem)"
+                                : "translateY(clamp(1rem, 4dvh, 5rem))",
+                              transition: "transform 200ms ease",
+                            }}
+                          >
+                            {/* Use the hook result from the top level */}
+                            <LyricsDisplay
+                              lines={fullScreenLyricsControls.lines}
+                              currentLine={fullScreenLyricsControls.currentLine}
+                              isLoading={fullScreenLyricsControls.isLoading}
+                              error={fullScreenLyricsControls.error}
+                              visible={true}
+                              videoVisible={true}
+                              alignment={lyricsAlignment}
+                              chineseVariant={chineseVariant}
+                              koreanDisplay={koreanDisplay}
+                              fontClassName={"font-lyrics-rounded"}
+                              onAdjustOffset={(delta) => {
+                                // Update store with the adjusted offset
+                                useIpodStore
+                                  .getState()
+                                  .adjustLyricOffset(currentIndex, delta);
+
+                                // Display status message
+                                const newOffset =
+                                  (tracks[currentIndex]?.lyricOffset ?? 0) +
+                                  delta;
+                                const sign =
+                                  newOffset > 0 ? "+" : newOffset < 0 ? "" : "";
+                                showStatus(
+                                  `Offset ${sign}${(newOffset / 1000).toFixed(
+                                    2
+                                  )}s`
+                                );
+
+                                // Force immediate update of lyrics display with new offset
+                                const updatedTime =
+                                  elapsedTime + newOffset / 1000;
+                                fullScreenLyricsControls.updateCurrentTimeManually(
+                                  updatedTime
+                                );
+                              }}
+                              isTranslating={
+                                fullScreenLyricsControls.isTranslating
+                              }
+                              textSizeClass="text-[min(10vw,10vh)]"
+                              gapClass="gap-0"
+                              containerStyle={{
+                                gap: "clamp(0.25rem, calc(min(10vw,10vh) * 0.12), 2.5rem)",
+                              }}
+                              interactive={isIOSSafari ? false : isPlaying}
+                              bottomPaddingClass="pb-[calc(max(env(safe-area-inset-bottom),1.5rem)+clamp(5rem,16dvh,12rem))]"
+                            />
+                          </div>
+                        )}
+
+                        {/* Show translating state even when lyrics overlay is hidden */}
+                        {fullScreenLyricsControls.isTranslating &&
+                          !showLyrics && (
+                            <div
+                              className="absolute inset-0 pointer-events-none z-20 flex items-end justify-center pb-[calc(max(env(safe-area-inset-bottom),1.5rem)+clamp(5rem,16dvh,12rem))]"
+                              style={{
+                                transform: controlsVisible
+                                  ? "translateY(0)"
+                                  : "translateY(clamp(2rem, 8dvh, 10rem))",
+                                transition: "transform 200ms ease",
+                              }}
+                            >
+                              <div
+                                className={cn(
+                                  "shimmer opacity-60 text-[min(10vw,10vh)]",
+                                  "font-lyrics-rounded"
+                                )}
+                              >
+                                Translating lyrics…
+                              </div>
+                            </div>
+                          )}
+                      </>
+                    )}
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
           </FullScreenPortal>
         )}
 

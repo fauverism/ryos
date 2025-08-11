@@ -1,4 +1,12 @@
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+} from "@/components/ui/dialog";
+import { useThemeStore } from "@/stores/useThemeStore";
+import { cn } from "@/lib/utils";
 
 interface HelpCardProps {
   icon: string;
@@ -7,11 +15,44 @@ interface HelpCardProps {
 }
 
 function HelpCard({ icon, title, description }: HelpCardProps) {
+  const currentTheme = useThemeStore((state) => state.current);
+  const isXpTheme = currentTheme === "xp" || currentTheme === "win98";
+  const isMacTheme = currentTheme === "macosx";
+
   return (
-    <div className="p-4 bg-black/5 rounded-lg transition-colors">
-      <div className="text-xl">{icon}</div>
-      <h3 className="font-medium">{title}</h3>
-      <p className="text-gray-700  font-geneva-12 text-[10px]">{description}</p>
+    <div className="p-4 bg-black/5 rounded-os transition-colors">
+      <div className="!text-[18px]">{icon}</div>
+      <h3
+        className={cn(
+          "font-medium",
+          isXpTheme && "font-['Pixelated_MS_Sans_Serif',Arial] text-[11px]",
+          isMacTheme && "font-bold"
+        )}
+        style={{
+          fontFamily: isXpTheme
+            ? '"Pixelated MS Sans Serif", Arial'
+            : undefined,
+          fontSize: isXpTheme ? "11px" : undefined,
+        }}
+      >
+        {title}
+      </h3>
+      <p
+        className={cn(
+          "text-gray-700",
+          isXpTheme
+            ? "font-['Pixelated_MS_Sans_Serif',Arial] text-[10px]"
+            : "font-geneva-12 text-[10px]"
+        )}
+        style={{
+          fontFamily: isXpTheme
+            ? '"Pixelated MS Sans Serif", Arial'
+            : undefined,
+          fontSize: isXpTheme ? "10px" : undefined,
+        }}
+      >
+        {description}
+      </p>
     </div>
   );
 }
@@ -29,23 +70,64 @@ export function HelpDialog({
   helpItems = [],
   appName,
 }: HelpDialogProps) {
+  const currentTheme = useThemeStore((state) => state.current);
+  const isXpTheme = currentTheme === "xp" || currentTheme === "win98";
+
+  const dialogContent = (
+    <div className={isXpTheme ? "p-2 px-4" : "p-6 pt-4"}>
+      <p
+        className={cn(
+          "text-2xl mb-4",
+          isXpTheme
+            ? "font-['Pixelated_MS_Sans_Serif',Arial]"
+            : "font-apple-garamond"
+        )}
+        style={{
+          fontFamily: isXpTheme
+            ? '"Pixelated MS Sans Serif", Arial'
+            : undefined,
+          fontSize: isXpTheme ? "18px" : undefined,
+        }}
+      >
+        Welcome to {appName}
+      </p>
+      <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+        {helpItems.map((item) => (
+          <HelpCard key={item.title} {...item} />
+        ))}
+      </div>
+    </div>
+  );
+
   return (
     <Dialog open={isOpen} onOpenChange={onOpenChange}>
-      <DialogContent className="bg-system7-window-bg border-2 border-black rounded-lg shadow-[2px_2px_0px_0px_rgba(0,0,0,0.5)] max-w-[600px]">
-        <DialogHeader>
-          <DialogTitle className="font-normal text-[16px]">Help</DialogTitle>
-          <DialogDescription className="sr-only">Help and documentation for {appName}</DialogDescription>
-        </DialogHeader>
-        <div className="p-6 pt-2">
-          <p className="text-2xl mb-4 font-apple-garamond">
-            Welcome to {appName}
-          </p>
-          <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-            {helpItems.map((item) => (
-              <HelpCard key={item.title} {...item} />
-            ))}
-          </div>
-        </div>
+      <DialogContent
+        className={cn("max-w-[600px]", isXpTheme && "p-0 overflow-hidden")}
+        style={isXpTheme ? { fontSize: "11px" } : undefined}
+      >
+        {isXpTheme ? (
+          <>
+            <DialogHeader>Help</DialogHeader>
+            <div className="window-body">{dialogContent}</div>
+          </>
+        ) : currentTheme === "macosx" ? (
+          <>
+            <DialogHeader>Help</DialogHeader>
+            {dialogContent}
+          </>
+        ) : (
+          <>
+            <DialogHeader>
+              <DialogTitle className="font-normal text-[16px]">
+                Help
+              </DialogTitle>
+              <DialogDescription className="sr-only">
+                Help and documentation for {appName}
+              </DialogDescription>
+            </DialogHeader>
+            {dialogContent}
+          </>
+        )}
       </DialogContent>
     </Dialog>
   );

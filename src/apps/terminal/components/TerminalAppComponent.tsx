@@ -38,47 +38,22 @@ import { htmlToMarkdown } from "@/utils/markdown";
 import { useInternetExplorerStore } from "@/stores/useInternetExplorerStore";
 import { useVideoStore } from "@/stores/useVideoStore";
 import { useFilesStore } from "@/stores/useFilesStore";
+import { useThemeStore } from "@/stores/useThemeStore";
+import EmojiAquarium from "@/components/shared/EmojiAquarium";
 
-// Analytics event namespace for terminal AI events
-export const TERMINAL_ANALYTICS = {
-  AI_COMMAND: "terminal:ai_command",
-  CHAT_START: "terminal:chat_start",
-  CHAT_EXIT: "terminal:chat_exit",
-  CHAT_CLEAR: "terminal:chat_clear",
-};
+// Import new components and utilities
+import { CommandHistory, CommandContext } from "../types";
+import { parseCommand } from "../utils/commandParser";
+import { commands, AVAILABLE_COMMANDS } from "../commands";
+import { VimEditor } from "./VimEditor";
+import { TypewriterText, parseSimpleMarkdown } from "./TypewriterText";
+import { AnimatedEllipsis } from "./AnimatedEllipsis";
+import { UrgentMessageAnimation } from "./UrgentMessageAnimation";
 
-interface CommandHistory {
-  command: string;
-  output: string;
-  path: string;
-  messageId?: string; // Optional since not all commands will have a message ID
-}
+// Import analytics constants from AI command
+import { TERMINAL_ANALYTICS } from "../commands/ai";
 
-// Available commands for autocompletion
-const AVAILABLE_COMMANDS = [
-  "help",
-  "clear",
-  "pwd",
-  "ls",
-  "cd",
-  "cat",
-  "mkdir",
-  "touch",
-  "rm",
-  "edit",
-  "history",
-  "about",
-  "ryo",
-  "ai",
-  "chat",
-  "echo",
-  "whoami",
-  "su",
-  "logout",
-  "date",
-  "vim",
-  "cowsay",
-];
+// Removed interfaces and constants - now imported from separate files
 
 // Helper: prettify tool names
 const formatToolName = (name: string): string =>
@@ -86,24 +61,6 @@ const formatToolName = (name: string): string =>
     .replace(/([A-Z])/g, " $1")
     .replace(/^./, (ch) => ch.toUpperCase())
     .trim();
-
-// Helper function for the 'cowsay' command
-const cowsay = (message: string): string => {
-  const messageLength = message.length;
-  const topBorder = ` ${"_".repeat(messageLength + 2)} `;
-  const bottomBorder = ` ${"-".repeat(messageLength + 2)} `;
-
-  const cow = `        \\   ^__^
-         \\  (oo)\\_______
-            (__)\\       )\\/\\
-                ||----w |
-                ||     ||`;
-
-  return `${topBorder}
-< ${message} >
-${bottomBorder}
-${cow}`;
-};
 
 const getAppName = (id?: string): string => {
   if (!id) return "app";
@@ -120,7 +77,7 @@ const getSystemState = () => {
   const ipodStore = useIpodStore.getState();
   const textEditStore = useTextEditStore.getState();
 
-  const currentVideo = videoStore.videos[videoStore.currentIndex];
+  const currentVideo = videoStore.getCurrentVideo();
   const currentTrack =
     ipodStore.tracks &&
     ipodStore.currentIndex >= 0 &&
@@ -215,7 +172,7 @@ const getSystemState = () => {
     runningApps: {
       foreground: foregroundInstance,
       background: backgroundInstances,
-      instanceWindowOrder: appStore.instanceWindowOrder,
+      instanceWindowOrder: appStore.instanceOrder,
     },
     internetExplorer: {
       url: ieStore.url,
@@ -274,22 +231,6 @@ const cleanUrgentPrefix = (content: string): string => {
   return isUrgentMessage(content) ? content.slice(4).trimStart() : content;
 };
 
-// Animated ASCII for urgent messages
-function UrgentMessageAnimation() {
-  const [frame, setFrame] = useState(0);
-  const frames = ["!   ", "!!  ", "!!! ", "!!  ", "!   "];
-
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setFrame((prev) => (prev + 1) % frames.length);
-    }, 300);
-
-    return () => clearInterval(interval);
-  }, []);
-
-  return <span className="text-red-400 animate-pulse">{frames[frame]}</span>;
-}
-
 // Component to render HTML previews
 interface HtmlPreviewProps {
   htmlContent: string;
@@ -328,77 +269,7 @@ function TerminalHtmlPreview({
   );
 }
 
-// Helper function to parse simple markdown formatting
-const parseSimpleMarkdown = (text: string): React.ReactNode[] => {
-  if (!text) return [text];
-
-  // Process the bold formatting first, then italic
-  let result: React.ReactNode[] = [];
-  const currentText = text;
-
-  // Process bold patterns first (**text** or __text__)
-  const boldRegex = /(\*\*.*?\*\*|__.*?__)/g;
-  let lastIndex = 0;
-  let boldMatch;
-
-  while ((boldMatch = boldRegex.exec(currentText)) !== null) {
-    // Add text before the match
-    if (boldMatch.index > lastIndex) {
-      result.push(currentText.substring(lastIndex, boldMatch.index));
-    }
-
-    // Add the bold text
-    const boldContent = boldMatch[0].replace(/^\*\*|\*\*$|^__|__$/g, "");
-    result.push(
-      <span key={`bold-${boldMatch.index}`} className="font-bold">
-        {boldContent}
-      </span>
-    );
-
-    lastIndex = boldMatch.index + boldMatch[0].length;
-  }
-
-  // Add any remaining text after the last bold match
-  if (lastIndex < currentText.length) {
-    result.push(currentText.substring(lastIndex));
-  }
-
-  // Now process italic in each text segment
-  result = result.flatMap((segment, i) => {
-    if (typeof segment !== "string") return segment;
-
-    const italicParts: React.ReactNode[] = [];
-    const italicRegex = /(\*[^*]+\*|_[^_]+_)/g;
-    let lastItalicIndex = 0;
-    let italicMatch;
-
-    while ((italicMatch = italicRegex.exec(segment)) !== null) {
-      // Add text before the match
-      if (italicMatch.index > lastItalicIndex) {
-        italicParts.push(segment.substring(lastItalicIndex, italicMatch.index));
-      }
-
-      // Add the italic text
-      const italicContent = italicMatch[0].replace(/^\*|\*$|^_|_$/g, "");
-      italicParts.push(
-        <span key={`italic-${i}-${italicMatch.index}`} className="italic">
-          {italicContent}
-        </span>
-      );
-
-      lastItalicIndex = italicMatch.index + italicMatch[0].length;
-    }
-
-    // Add any remaining text after the last italic match
-    if (lastItalicIndex < segment.length) {
-      italicParts.push(segment.substring(lastItalicIndex));
-    }
-
-    return italicParts.length > 0 ? italicParts : segment;
-  });
-
-  return result;
-};
+// parseSimpleMarkdown is imported from TypewriterText exports
 
 interface ToolInvocation {
   state: "partial-call" | "call" | "result";
@@ -412,6 +283,8 @@ interface ToolInvocation {
 const formatToolInvocation = (invocation: ToolInvocation): string | null => {
   const { toolName, state, args, result } = invocation;
   if (state === "call" || state === "partial-call") {
+    // Aquarium renders as a dedicated component; suppress textual output
+    if (toolName === "aquarium") return null;
     let msg = "";
     switch (toolName) {
       case "textEditSearchReplace":
@@ -436,6 +309,8 @@ const formatToolInvocation = (invocation: ToolInvocation): string | null => {
   }
 
   if (state === "result") {
+    // Aquarium renders visually; no textual result
+    if (toolName === "aquarium") return null;
     let msg: string | null = null;
     if (toolName === "launchApp" && args?.id === "internet-explorer") {
       const urlPart = args.url ? ` ${args.url}` : "";
@@ -462,110 +337,9 @@ const formatToolInvocation = (invocation: ToolInvocation): string | null => {
   return null;
 };
 
-// TypewriterText component for terminal output
-function TypewriterText({
-  text,
-  className,
-  speed = 15,
-  renderMarkdown = false,
-}: {
-  text: string;
-  className?: string;
-  speed?: number;
-  renderMarkdown?: boolean;
-}) {
-  const [displayedText, setDisplayedText] = useState("");
-  const [isComplete, setIsComplete] = useState(false);
-  const textRef = useRef(text);
+// TypewriterText component has been extracted to separate file
 
-  useEffect(() => {
-    // Reset when text changes
-    setDisplayedText("");
-    setIsComplete(false);
-    textRef.current = text;
-
-    // Skip animation for long text (performance)
-    if (text.length > 200) {
-      setDisplayedText(text);
-      setIsComplete(true);
-      return;
-    }
-
-    // Adjust speed based on text length - faster for longer text
-    const adjustedSpeed =
-      text.length > 100 ? speed * 0.7 : text.length > 50 ? speed * 0.85 : speed;
-
-    // Split into reasonable chunks for better performance
-    // This makes animation smoother by reducing React state updates
-    const chunkSize = text.length > 100 ? 3 : text.length > 50 ? 2 : 1;
-    const chunks: string[] = [];
-
-    for (let i = 0; i < text.length; i += chunkSize) {
-      chunks.push(text.substring(i, Math.min(i + chunkSize, text.length)));
-    }
-
-    // Use a recursive setTimeout for more reliable animation
-    let currentIndex = 0;
-    let timeoutId: NodeJS.Timeout;
-
-    const typeNextChunk = () => {
-      if (currentIndex < chunks.length) {
-        const chunk = chunks[currentIndex];
-        setDisplayedText((prev) => prev + chunk);
-        currentIndex++;
-
-        // Pause longer after punctuation for natural rhythm
-        const endsWithPunctuation = /[.,!?;:]$/.test(chunk);
-        const delay = endsWithPunctuation ? adjustedSpeed * 3 : adjustedSpeed;
-
-        timeoutId = setTimeout(typeNextChunk, delay);
-      } else {
-        setIsComplete(true);
-      }
-    };
-
-    // Start the typing animation
-    timeoutId = setTimeout(typeNextChunk, adjustedSpeed);
-
-    // Clean up on unmount
-    return () => {
-      if (timeoutId) clearTimeout(timeoutId);
-    };
-  }, [text, speed]);
-
-  return (
-    <span className={`select-text cursor-text ${className || ""}`}>
-      {renderMarkdown ? parseSimpleMarkdown(displayedText) : displayedText}
-      {!isComplete && (
-        <motion.span
-          animate={{ opacity: [1, 0, 1] }}
-          transition={{ repeat: Infinity, duration: 0.8 }}
-        >
-          _
-        </motion.span>
-      )}
-    </span>
-  );
-}
-
-// Animated ellipsis component for thinking indicator
-function AnimatedEllipsis() {
-  const [dots, setDots] = useState("");
-
-  useEffect(() => {
-    const patterns = [".", "..", "...", "..", ".", ".", "..", "..."];
-    let index = 0;
-
-    const interval = setInterval(() => {
-      setDots(patterns[index]);
-      index = (index + 1) % patterns.length;
-    }, 200);
-
-    return () => clearInterval(interval);
-  }, []);
-
-  return <span>{dots}</span>;
-}
+// AnimatedEllipsis component has been extracted to separate file
 
 // Helper function to convert Blob content to string
 // Unused function - removing to fix TS6133 error
@@ -592,19 +366,27 @@ export function TerminalAppComponent({
   const [historyIndex, setHistoryIndex] = useState(-1);
   const [historyCommands, setHistoryCommands] = useState<string[]>([]);
   const [fontSize, setFontSize] = useState(12); // Default font size in pixels
-  const [isInAiMode, setIsInAiMode] = useState(false);
-  const [isInVimMode, setIsInVimMode] = useState(false);
-  const [vimFile, setVimFile] = useState<{
-    name: string;
-    content: string;
-  } | null>(null);
-  const [vimPosition, setVimPosition] = useState(0); // Current position for pagination
-  const [vimCursorLine, setVimCursorLine] = useState(0); // Current cursor line position
-  const [vimCursorColumn, setVimCursorColumn] = useState(0); // Current cursor column position
-  const [vimMode, setVimMode] = useState<"normal" | "command" | "insert">(
-    "normal"
-  ); // Vim mode
-  const [vimClipboard, setVimClipboard] = useState<string>(""); // Add clipboard state for vim copy/paste
+  // Get state from terminal store
+  const {
+    isInAiMode,
+    setIsInAiMode,
+    initialAiPrompt,
+    setInitialAiPrompt,
+    isInVimMode,
+    setIsInVimMode,
+    vimFile,
+    setVimFile,
+    vimPosition,
+    setVimPosition,
+    vimCursorLine,
+    setVimCursorLine,
+    vimCursorColumn,
+    setVimCursorColumn,
+    vimMode,
+    setVimMode,
+    vimClipboard,
+    setVimClipboard,
+  } = useTerminalStore();
   const [spinnerIndex, setSpinnerIndex] = useState(0);
   const [isInteractingWithPreview, setIsInteractingWithPreview] =
     useState(false);
@@ -660,6 +442,7 @@ export function TerminalAppComponent({
     playElevatorMusic,
     stopElevatorMusic,
     playDingSound,
+    playMooSound,
   } = useTerminalSounds();
 
   const { username } = useChatsStore();
@@ -781,56 +564,34 @@ export function TerminalAppComponent({
     // Store command in history via Zustand store
     useTerminalStore.getState().addCommand(currentCommand);
 
-    // Process the command
-    const result = processCommand(currentCommand);
+    // Process the command asynchronously
+    processCommand(currentCommand).then((result) => {
+      // Play appropriate sound based on command result
+      if (result.isError) {
+        playErrorSound();
+      } else {
+        playCommandSound();
+      }
 
-    // Play appropriate sound based on command result
-    if (result.isError) {
-      playErrorSound();
-    } else {
-      playCommandSound();
-    }
+      // Reset animated lines to ensure only new content gets animated
+      setAnimatedLines(new Set());
 
-    // Reset animated lines to ensure only new content gets animated
-    setAnimatedLines(new Set());
-
-    // Add to command history
-    setCommandHistory([
-      ...commandHistory,
-      {
-        command: currentCommand,
-        output: result.output,
-        path: currentPath,
-      },
-    ]);
+      // Add to command history
+      setCommandHistory([
+        ...commandHistory,
+        {
+          command: currentCommand,
+          output: result.output,
+          path: currentPath,
+        },
+      ]);
+    });
 
     // Clear current command
     setCurrentCommand("");
   };
 
-  // Parse command respecting quotes for arguments with spaces
-  const parseCommand = (command: string): { cmd: string; args: string[] } => {
-    const trimmedCommand = command.trim();
-    if (!trimmedCommand) return { cmd: "", args: [] };
-
-    // Handle quoted arguments
-    const regex = /[^\s"']+|"([^"]*)"|'([^']*)'/g;
-    const parts: string[] = [];
-    let match;
-
-    // Extract all parts including quoted sections
-    while ((match = regex.exec(trimmedCommand)) !== null) {
-      // If it's a quoted string, use the capture group (without quotes)
-      if (match[1]) parts.push(match[1]);
-      else if (match[2]) parts.push(match[2]);
-      else parts.push(match[0]);
-    }
-
-    return {
-      cmd: parts[0].toLowerCase(),
-      args: parts.slice(1),
-    };
-  };
+  // parseCommand is now imported from utils/commandParser
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (isInVimMode) {
@@ -1669,46 +1430,32 @@ export function TerminalAppComponent({
     return input; // Return original if no completions
   };
 
-  const processCommand = (
+  const processCommand = async (
     command: string
-  ): { output: string; isError: boolean } => {
+  ): Promise<{ output: string; isError: boolean }> => {
     const { cmd, args } = parseCommand(command);
 
-    switch (cmd) {
-      case "help":
-        return {
-          output: `
-navigation & files
-  pwd              show current directory
-  ls               list directory contents  
-  cd <dir>         change directory
-  cat <file>       view file contents
-  touch <file>     create empty file
-  mkdir <dir>      create directory
-  rm <file>        move file to trash
-  edit <file>      open in text editor
-  vim <file>       open in vim editor
+    // Create command context
+    const context: CommandContext = {
+      currentPath,
+      files,
+      navigateToPath,
+      saveFile,
+      moveToTrash,
+      playCommandSound,
+      playErrorSound,
+      playMooSound,
+      launchApp,
+      setIsAboutDialogOpen,
+      username,
+    };
 
-terminal
-  clear            clear screen
-  help             show this help
-  history          show command history
-  about            about terminal
-  echo <text>      display text
-  whoami           display current user
-  su <user> [pass] switch user / create (optional password)
-  logout           log out current user
-  date             display current date/time
-  cowsay <text>    a talking cow
-
-assistant
-  ryo <prompt>     chat with ryo
-
-`,
-          isError: false,
-        };
-
-      case "clear":
+    // Check if command exists in registry
+    if (commands[cmd]) {
+      const result = await commands[cmd].handler(args, context);
+      
+      // Special handling for clear command
+      if (cmd === "clear") {
         // Trigger clearing animation
         setIsClearingTerminal(true);
         // Stop any ongoing AI responses
@@ -1721,91 +1468,13 @@ assistant
           // Reset tracking refs for AI responses
           lastProcessedMessageIdRef.current = null;
         }, 500); // Animation duration
-        return { output: "", isError: false };
-
-      case "pwd":
-        return { output: currentPath, isError: false };
-
-      case "ls": {
-        if (files.length === 0) {
-          return { output: "no files found", isError: false };
-        }
-        return {
-          output: files
-            .map((file) => (file.isDirectory ? file.name : file.name))
-            .join("\n"),
-          isError: false,
-        };
       }
+      
+      return result;
+    }
 
-      case "cd": {
-        if (args.length === 0) {
-          navigateToPath("/");
-          return { output: "", isError: false };
-        }
-
-        // Handle special case for parent directory
-        if (args[0] === "..") {
-          const pathParts = currentPath.split("/").filter(Boolean);
-          const parentPath =
-            pathParts.length > 0 ? "/" + pathParts.slice(0, -1).join("/") : "/";
-          navigateToPath(parentPath);
-          return { output: "", isError: false };
-        }
-
-        let newPath = args[0];
-
-        // Handle relative paths
-        if (!newPath.startsWith("/")) {
-          newPath = `${currentPath === "/" ? "" : currentPath}/${newPath}`;
-        }
-
-        // Verify the path exists before navigating
-        // First normalize the path to prevent issues with trailing slashes
-        const normalizedPath =
-          newPath.endsWith("/") && newPath !== "/"
-            ? newPath.slice(0, -1)
-            : newPath;
-
-        // Get the parent directory to check if target exists
-        const pathParts = normalizedPath.split("/").filter(Boolean);
-        const targetDir = pathParts.pop(); // Remove the target directory from the path
-        const parentPath =
-          pathParts.length > 0 ? "/" + pathParts.join("/") : "/";
-
-        // Special case for root directory
-        if (normalizedPath === "/") {
-          navigateToPath("/");
-          return { output: "", isError: false };
-        }
-
-        // Get files in the parent directory
-        const filesInParent = files.filter((file) => {
-          const parentPathWithSlash = parentPath.endsWith("/")
-            ? parentPath
-            : parentPath + "/";
-          return (
-            file.path.startsWith(parentPathWithSlash) &&
-            !file.path.replace(parentPathWithSlash, "").includes("/")
-          );
-        });
-
-        // Check if the target directory exists
-        const targetExists = filesInParent.some(
-          (file) => file.name === targetDir && file.isDirectory
-        );
-
-        if (!targetExists) {
-          return {
-            output: `cd: ${args[0]}: no such directory`,
-            isError: true,
-          };
-        }
-
-        // Directory exists, navigate to it
-        navigateToPath(normalizedPath);
-        return { output: "", isError: false };
-      }
+    // Handle commands that are not yet in the registry
+    switch (cmd) {
 
       case "cat": {
         if (args.length === 0) {
@@ -1942,70 +1611,7 @@ assistant
         };
       }
 
-      case "mkdir":
-        return {
-          output:
-            "command not implemented: mkdir requires filesystem write access",
-          isError: true,
-        };
 
-      case "touch": {
-        if (args.length === 0) {
-          return {
-            output: "usage: touch <filename>",
-            isError: true,
-          };
-        }
-
-        const newFileName = args[0];
-
-        // Check if file already exists
-        if (files.find((f) => f.name === newFileName)) {
-          return {
-            output: `file already exists: ${newFileName}`,
-            isError: true,
-          };
-        }
-
-        // Create empty file
-        saveFile({
-          name: newFileName,
-          path: `${currentPath}/${newFileName}`,
-          content: "",
-          type: "text",
-          icon: "/icons/file-text.png",
-        });
-
-        return {
-          output: `created file: ${newFileName}`,
-          isError: false,
-        };
-      }
-
-      case "rm": {
-        if (args.length === 0) {
-          return {
-            output: "usage: rm <filename>",
-            isError: true,
-          };
-        }
-
-        const fileToDelete = args[0];
-        const fileObj = files.find((f) => f.name === fileToDelete);
-
-        if (!fileObj) {
-          return {
-            output: `file not found: ${fileToDelete}`,
-            isError: true,
-          };
-        }
-
-        moveToTrash(fileObj);
-        return {
-          output: `moved to trash: ${fileToDelete}`,
-          isError: false,
-        };
-      }
 
       case "edit": {
         if (args.length === 0) {
@@ -2114,12 +1720,7 @@ assistant
         };
       }
 
-      case "about":
-        setTimeout(() => setIsAboutDialogOpen(true), 100);
-        return {
-          output: "opening about dialog...",
-          isError: false,
-        };
+
 
       case "history": {
         const cmdHistory = useTerminalStore.getState().commandHistory;
@@ -2175,19 +1776,7 @@ assistant
         };
       }
 
-      case "echo": {
-        return {
-          output: args.join(" "),
-          isError: false,
-        };
-      }
 
-      case "whoami": {
-        return {
-          output: username || "you",
-          isError: false,
-        };
-      }
 
       case "su": {
         if (args.length === 0) {
@@ -2234,16 +1823,22 @@ assistant
                 if (authResp.ok) {
                   const data = await authResp.json();
                   if (data.token) {
-                    store.setUsername(targetUsername);
+                    const uname = data.username || targetUsername;
+                    store.setUsername(uname);
                     store.setAuthToken(data.token);
-                    this.updateOutput(`logged in as ${targetUsername}`);
+                    this.updateOutput(`logged in as ${uname}`);
                     return;
                   }
                 }
                 // fallthrough if auth failed -> will attempt create
               }
 
-              // Attempt to create user (with or without password)
+              // Attempt to create user; password is required by server
+              if (!passwordArg) {
+                this.updateOutput("su failed: password required for new user creation");
+                return;
+              }
+
               const createResult = await store.createUser(
                 targetUsername,
                 passwordArg
@@ -2258,7 +1853,8 @@ assistant
                 );
               }
             } catch (err) {
-              const errorMsg = err instanceof Error ? err.message : "unknown error";
+              const errorMsg =
+                err instanceof Error ? err.message : "unknown error";
               this.updateOutput(`su failed: ${errorMsg}`);
             }
           }
@@ -2267,10 +1863,7 @@ assistant
             setCommandHistory((prev) => {
               const last = prev[prev.length - 1];
               if (last.output === tempOutput) {
-                return [
-                  ...prev.slice(0, -1),
-                  { ...last, output: content },
-                ];
+                return [...prev.slice(0, -1), { ...last, output: content }];
               }
               return prev;
             });
@@ -2307,10 +1900,7 @@ assistant
             setCommandHistory((prev) => {
               const last = prev[prev.length - 1];
               if (last.output === tempOutput) {
-                return [
-                  ...prev.slice(0, -1),
-                  { ...last, output: content },
-                ];
+                return [...prev.slice(0, -1), { ...last, output: content }];
               }
               return prev;
             });
@@ -2324,244 +1914,11 @@ assistant
         return { output: tempOutput, isError: false };
       }
 
-      case "date": {
-        const now = new Date();
-        const options: Intl.DateTimeFormatOptions = {
-          weekday: "short",
-          month: "short",
-          day: "numeric",
-          hour: "2-digit",
-          minute: "2-digit",
-          second: "2-digit",
-          year: "numeric",
-          timeZoneName: "short",
-        };
-        return {
-          output: now.toLocaleString("en-US", options),
-          isError: false,
-        };
-      }
 
-      case "cowsay": {
-        const message = args.join(" ") || "Moo!";
-        return {
-          output: cowsay(message),
-          isError: false,
-        };
-      }
 
-      case "vim": {
-        if (args.length === 0) {
-          return {
-            output: "usage: vim <filename>",
-            isError: true,
-          };
-        }
 
-        const fileName = args[0];
-        const file = files.find((f) => f.name === fileName);
 
-        if (!file) {
-          return {
-            output: `file not found: ${fileName}`,
-            isError: true,
-          };
-        }
 
-        if (file.isDirectory) {
-          return {
-            output: `${fileName} is a directory, not a file`,
-            isError: true,
-          };
-        }
-
-        // Use a loading message while we fetch content
-        const tempOutput = `opening ${fileName} in vim...`;
-
-        // Create a class to capture file content during the async process
-        class FileContentCapture {
-          async captureContent() {
-            try {
-              if (this.isRealFile()) {
-                await this.loadRealFileContent();
-              } else {
-                this.handleVirtualFile();
-              }
-            } catch (error) {
-              this.handleError(error);
-            }
-          }
-
-          isRealFile() {
-            // Ensure file exists and check path properties
-            return (
-              file &&
-              (file.path.startsWith("/Documents/") ||
-                file.path.startsWith("/Images/"))
-            );
-          }
-
-          async loadRealFileContent() {
-            // Ensure file exists first (this should always be true, but TypeScript doesn't know that)
-            if (!file) return;
-
-            // Get file metadata from the store to find UUID
-            const fileStore = useFilesStore.getState();
-            const fileMetadata = fileStore.getItem(file.path);
-
-            if (!fileMetadata || !fileMetadata.uuid) {
-              // Show a warning and open empty file
-              this.openInVim("");
-              setCommandHistory((prev) => [
-                ...prev,
-                {
-                  command: `vim ${fileName}`,
-                  output: `Warning: ${fileName} file metadata not found`,
-                  path: currentPath,
-                },
-              ]);
-              return;
-            }
-
-            // Determine if this is a document or image
-            const storeName = file.path.startsWith("/Documents/")
-              ? STORES.DOCUMENTS
-              : STORES.IMAGES;
-
-            const contentData = await dbOperations.get<DocumentContent>(
-              storeName,
-              fileMetadata.uuid
-            );
-
-            if (contentData && contentData.content) {
-              // Convert content to text
-              let textContent = "";
-              if (contentData.content instanceof Blob) {
-                textContent = await contentData.content.text();
-              } else if (typeof contentData.content === "string") {
-                textContent = contentData.content;
-              }
-
-              // Enter vim mode with the fetched content
-              this.openInVim(textContent);
-            } else {
-              // File exists in metadata but has no content - create empty
-              this.openInVim("");
-            }
-          }
-
-          handleVirtualFile() {
-            // For virtual files, just create an empty file in vim
-            this.openInVim("");
-
-            // Show a warning
-            setCommandHistory((prev) => [
-              ...prev,
-              {
-                command: `vim ${fileName}`,
-                output: `Warning: ${fileName} appears to be a virtual file without content`,
-                path: currentPath,
-              },
-            ]);
-          }
-
-          openInVim(content: string) {
-            setIsInVimMode(true);
-            setVimFile({
-              name: fileName,
-              content: content || "",
-            });
-            setVimPosition(0);
-            setVimCursorLine(0);
-            setVimCursorColumn(0);
-            setVimMode("normal");
-          }
-
-          handleError(error: unknown) {
-            const err = error as Error;
-            console.error("Error reading file for vim:", err);
-
-            setCommandHistory((prev) => [
-              ...prev,
-              {
-                command: `vim ${fileName}`,
-                output: `Error reading file: ${err.message || "Unknown error"}`,
-                path: currentPath,
-              },
-            ]);
-          }
-        }
-
-        // Start the content capture process asynchronously
-        setTimeout(() => {
-          const contentCapture = new FileContentCapture();
-          contentCapture.captureContent();
-        }, 100);
-
-        return {
-          output: tempOutput,
-          isError: false,
-        };
-      }
-
-      case "ai":
-      case "chat":
-      case "ryo": {
-        // Enter AI chat mode
-        setIsInAiMode(true);
-
-        // Track chat start
-        track(TERMINAL_ANALYTICS.CHAT_START);
-
-        // Reset AI messages to just the system message
-        setAiChatMessages([
-          {
-            id: "system",
-            role: "system",
-            content:
-              "You are a coding assistant running in the terminal app on ryOS.",
-          },
-        ]);
-
-        // If there's an initial prompt, add it to messages and immediately send it
-        if (args.length > 0) {
-          const initialPrompt = args.join(" ");
-
-          // Track AI command
-          track(TERMINAL_ANALYTICS.AI_COMMAND, { prompt: initialPrompt });
-
-          // Add prompt to command history
-          setCommandHistory((prev) => [
-            ...prev,
-            {
-              command: initialPrompt,
-              output: "",
-              path: "ai-user",
-            },
-            {
-              command: "",
-              output: `${spinnerChars[spinnerIndex]} ryo is thinking...`,
-              path: "ai-thinking",
-            },
-          ]);
-
-          // Send the initial prompt
-          appendAiMessage(
-            { role: "user", content: initialPrompt },
-            { body: { systemState: getSystemState() } }
-          );
-
-          return {
-            output: `ask ryo anything. type 'exit' to return to terminal.\n→ from your command: ${initialPrompt}`,
-            isError: false,
-          };
-        }
-
-        return {
-          output: `ask ryo anything. type 'exit' to return to terminal.`,
-          isError: false,
-        };
-      }
 
       default:
         return {
@@ -2584,6 +1941,20 @@ assistant
     }
   }, [isInAiMode]);
 
+  // Handle initial AI prompt when entering AI mode
+  useEffect(() => {
+    if (isInAiMode && initialAiPrompt) {
+      // Send the initial prompt
+      appendAiMessage(
+        { role: "user", content: initialAiPrompt },
+        { body: { systemState: getSystemState() } }
+      );
+      
+      // Clear the initial prompt after using it
+      setInitialAiPrompt(undefined);
+    }
+  }, [isInAiMode, initialAiPrompt, appendAiMessage, setInitialAiPrompt]);
+
   // Memoize the AI response sound function to prevent dependency changes
   const playAiResponseSoundMemoized = useCallback(() => {
     playAiResponseSound();
@@ -2605,6 +1976,7 @@ assistant
       | unknown[]
       | undefined;
     const lines: string[] = [];
+    let hasAquarium = false;
 
     if (parts && parts.length > 0) {
       parts.forEach((part) => {
@@ -2614,9 +1986,12 @@ assistant
           );
           if (processed) lines.push(processed);
         } else if ((part as { type: string }).type === "tool-invocation") {
-          const txt = formatToolInvocation(
-            (part as { toolInvocation: ToolInvocation }).toolInvocation
-          );
+          const ti = (part as { toolInvocation: ToolInvocation })
+            .toolInvocation;
+          if (ti.toolName === "aquarium") {
+            hasAquarium = true;
+          }
+          const txt = formatToolInvocation(ti);
           if (txt) lines.push(txt);
         }
       });
@@ -2638,7 +2013,11 @@ assistant
 
       if (existingIndex !== -1) {
         const existing = filteredHistory[existingIndex];
-        if (existing.output === cleanedContent) return prev;
+        if (
+          existing.output === cleanedContent &&
+          existing.hasAquarium === hasAquarium
+        )
+          return prev;
 
         const updated = [...filteredHistory];
         updated[existingIndex] = {
@@ -2646,6 +2025,7 @@ assistant
           output: cleanedContent,
           path: "ai-assistant",
           messageId: lastMessage.id,
+          hasAquarium,
         };
         return updated;
       }
@@ -2659,6 +2039,7 @@ assistant
           output: cleanedContent,
           path: "ai-assistant",
           messageId: lastMessage.id,
+          hasAquarium,
         },
       ];
     });
@@ -3063,94 +2444,20 @@ assistant
     return path === "ai-assistant" || path === "ai-user";
   };
 
-  // Add a VimEditor component
-  function VimEditor({
-    file,
-    position,
-  }: {
-    file: { name: string; content: string };
-    position: number;
-  }) {
-    const lines = file.content.split("\n");
-    const maxVisibleLines = 20; // Show up to 20 lines at a time
-
-    // Get the visible lines based on the current position
-    const visibleLines = lines.slice(position, position + maxVisibleLines);
-
-    // Fill with empty lines if there are fewer lines than maxVisibleLines
-    while (visibleLines.length < maxVisibleLines) {
-      visibleLines.push("~");
-    }
-
-    // Calculate percentage through the file
-    const percentage =
-      lines.length > 0
-        ? Math.min(
-            100,
-            Math.floor(((position + maxVisibleLines) / lines.length) * 100)
-          )
-        : 100;
-
-    return (
-      <div className="vim-editor font-monaco text-white">
-        {visibleLines.map((line, i) => {
-          const lineNumber = position + i;
-          const isCursorLine = lineNumber === vimCursorLine;
-
-          return (
-            <div
-              key={i}
-              className={`vim-line flex ${isCursorLine ? "bg-white/10" : ""}`}
-            >
-              <span className="text-gray-500 w-6 text-right mr-2">
-                {lineNumber + 1}
-              </span>
-              {isCursorLine ? (
-                // Render line with cursor
-                <span className="select-text flex-1">
-                  {line.substring(0, vimCursorColumn)}
-                  <span className="bg-orange-300 text-black">
-                    {line.charAt(vimCursorColumn) || " "}
-                  </span>
-                  {line.substring(vimCursorColumn + 1)}
-                </span>
-              ) : (
-                // Render line without cursor
-                <span className="select-text flex-1">{line}</span>
-              )}
-            </div>
-          );
-        })}
-        <div className="vim-status-bar flex text-white text-xs mt-2">
-          <div
-            className={`px-2 py-1 font-bold ${
-              vimMode === "insert" ? "bg-green-600/50" : "bg-blue-600/50"
-            }`}
-          >
-            {vimMode === "normal"
-              ? "NORMAL"
-              : vimMode === "insert"
-              ? "INSERT"
-              : "COMMAND"}
-          </div>
-          <div className="flex-1 bg-white/10 px-2 py-1 flex items-center justify-between">
-            <span className="flex-1 mx-2">[{file.name}]</span>
-            <span>{percentage}%</span>
-            <span className="ml-4 mr-2">
-              {vimCursorLine + 1}:{vimCursorColumn + 1}
-            </span>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  // VimEditor component has been extracted to separate file
 
   // Add a helper function to render the main terminal or vim editor
   const renderMainContent = () => {
     if (isInVimMode && vimFile) {
       return (
         <div className="mb-4">
-          <VimEditor file={vimFile} position={vimPosition} />
+          <VimEditor 
+            file={vimFile} 
+            position={vimPosition} 
+            vimCursorLine={vimCursorLine}
+            vimCursorColumn={vimCursorColumn}
+            vimMode={vimMode}
+          />
           <div className="flex mt-1">
             <span className="text-green-400 mr-1">
               {vimMode === "normal" ? "" : vimMode === "insert" ? "" : ":"}
@@ -3167,7 +2474,7 @@ assistant
               onKeyDown={handleKeyDown}
               onFocus={() => setInputFocused(true)}
               onBlur={() => setInputFocused(false)}
-              className={`flex-1 bg-transparent text-white focus:outline-none ${
+              className={`flex-1 bg-transparent text-white font-monaco focus:outline-none terminal-input ${
                 inputFocused ? "input--focused" : ""
               }`}
               style={{ fontSize: `${fontSize}px` }}
@@ -3349,6 +2656,13 @@ assistant
                                 playDingSound={playDingSound}
                               />
                             )}
+
+                            {/* Render aquarium tool visually when present */}
+                            {item.hasAquarium && (
+                              <div className="mt-1">
+                                <EmojiAquarium />
+                              </div>
+                            )}
                           </>
                         );
                       })()}
@@ -3439,7 +2753,7 @@ assistant
                 onTouchStart={(e) => {
                   e.preventDefault();
                 }}
-                className={`w-full text-white focus:outline-none bg-transparent ${
+                className={`w-full text-white font-monaco focus:outline-none bg-transparent terminal-input ${
                   inputFocused ? "input--focused" : ""
                 }`}
                 style={{ fontSize: `${fontSize}px` }}
@@ -3460,27 +2774,34 @@ assistant
     );
   };
 
+  const currentTheme = useThemeStore((state) => state.current);
+  const isXpTheme = currentTheme === "xp" || currentTheme === "win98";
+
+  const menuBar = (
+    <TerminalMenuBar
+      onClose={onClose}
+      onShowHelp={() => setIsHelpDialogOpen(true)}
+      onShowAbout={() => setIsAboutDialogOpen(true)}
+      onClear={() => {
+        setIsClearingTerminal(true);
+        setTimeout(() => {
+          setIsClearingTerminal(false);
+          setCommandHistory([]);
+        }, 500);
+      }}
+      onIncreaseFontSize={increaseFontSize}
+      onDecreaseFontSize={decreaseFontSize}
+      onResetFontSize={resetFontSize}
+      onToggleMute={toggleMute}
+      isMuted={isMuted}
+    />
+  );
+
   if (!isWindowOpen) return null;
 
   return (
     <>
-      <TerminalMenuBar
-        onClose={onClose}
-        onShowHelp={() => setIsHelpDialogOpen(true)}
-        onShowAbout={() => setIsAboutDialogOpen(true)}
-        onClear={() => {
-          setIsClearingTerminal(true);
-          setTimeout(() => {
-            setIsClearingTerminal(false);
-            setCommandHistory([]);
-          }, 500);
-        }}
-        onIncreaseFontSize={increaseFontSize}
-        onDecreaseFontSize={decreaseFontSize}
-        onResetFontSize={resetFontSize}
-        onToggleMute={toggleMute}
-        isMuted={isMuted}
-      />
+      {!isXpTheme && isForeground && menuBar}
       <WindowFrame
         appId="terminal"
         title="Terminal"
@@ -3491,9 +2812,10 @@ assistant
         instanceId={instanceId}
         onNavigateNext={onNavigateNext}
         onNavigatePrevious={onNavigatePrevious}
+        menuBar={isXpTheme ? menuBar : undefined}
       >
         <motion.div
-          className="flex flex-col h-full w-full bg-black/80 backdrop-blur-lg text-white antialiased font-monaco p-2 overflow-hidden select-text"
+          className="flex flex-col h-full w-full bg-black/80 backdrop-blur-lg text-white antialiased font-monaco overflow-hidden select-text"
           style={{
             fontSize: `${fontSize}px`,
             fontFamily:
@@ -3511,7 +2833,7 @@ assistant
         >
           <div
             ref={terminalRef}
-            className="flex-1 overflow-auto whitespace-pre-wrap select-text cursor-text"
+            className="flex-1 overflow-auto whitespace-pre-wrap select-text cursor-text p-2"
             onClick={(e) => {
               // Only focus input if this isn't a text selection
               if (window.getSelection()?.toString() === "") {
@@ -3542,11 +2864,11 @@ assistant
             name: "Terminal",
             version: "1.0",
             creator: {
-              name: "Ryo",
-              url: "https://github.com/ryokun6/ryos",
+              name: "Ryo Lu",
+              url: "https://ryo.lu",
             },
             github: "https://github.com/ryokun6/ryos",
-            icon: "/icons/terminal.png",
+            icon: "/icons/default/terminal.png",
           }
         }
       />

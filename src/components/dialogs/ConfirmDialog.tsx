@@ -9,6 +9,9 @@ import {
 import { Button } from "@/components/ui/button";
 import { useRef, useEffect } from "react";
 import { useSound, Sounds } from "@/hooks/useSound";
+import { useThemeStore } from "@/stores/useThemeStore";
+import { cn } from "@/lib/utils";
+import { ThemedIcon } from "@/components/shared/ThemedIcon";
 
 interface ConfirmDialogProps {
   isOpen: boolean;
@@ -27,6 +30,9 @@ export function ConfirmDialog({
 }: ConfirmDialogProps) {
   const confirmButtonRef = useRef<HTMLButtonElement>(null);
   const { play: playAlertSound } = useSound(Sounds.ALERT_SOSUMI);
+  const currentTheme = useThemeStore((state) => state.current);
+  const isXpTheme = currentTheme === "xp" || currentTheme === "win98";
+  const isMacTheme = currentTheme === "macosx";
 
   // Play sound when dialog opens
   useEffect(() => {
@@ -35,44 +41,108 @@ export function ConfirmDialog({
     }
   }, [isOpen, playAlertSound]);
 
+  const dialogContent = (
+    <div className={isXpTheme ? "p-2 px-4" : "p-6"}>
+      <div className="flex gap-3 items-start">
+        <ThemedIcon
+          name="warn.png"
+          alt="Warning"
+          className="w-[32px] h-[32px] mt-0.5 [image-rendering:pixelated]"
+          width={32}
+          height={32}
+        />
+        <p
+          className={cn(
+            "text-gray-900 mb-2 leading-tight",
+            isXpTheme
+              ? "font-['Pixelated_MS_Sans_Serif',Arial] text-[11px]"
+              : "font-geneva-12 text-[12px]"
+          )}
+          style={{
+            fontFamily: isXpTheme
+              ? '"Pixelated MS Sans Serif", Arial'
+              : undefined,
+            fontSize: isXpTheme ? "11px" : undefined,
+          }}
+        >
+          {description}
+        </p>
+      </div>
+      <DialogFooter className="mt-2 gap-1.5">
+        <Button
+          variant="retro"
+          onClick={() => onOpenChange(false)}
+          className={cn(
+            "h-7",
+            isXpTheme
+              ? "font-['Pixelated_MS_Sans_Serif',Arial] text-[11px]"
+              : "font-geneva-12 text-[12px]"
+          )}
+          style={{
+            fontFamily: isXpTheme
+              ? '"Pixelated MS Sans Serif", Arial'
+              : undefined,
+            fontSize: isXpTheme ? "11px" : undefined,
+          }}
+        >
+          Cancel
+        </Button>
+        <Button
+          variant={isMacTheme ? "default" : "retro"}
+          onClick={onConfirm}
+          ref={confirmButtonRef}
+          className={cn(
+            !isMacTheme && "h-7",
+            isXpTheme
+              ? "font-['Pixelated_MS_Sans_Serif',Arial] text-[11px]"
+              : "font-geneva-12 text-[12px]"
+          )}
+          style={{
+            fontFamily: isXpTheme
+              ? '"Pixelated MS Sans Serif", Arial'
+              : undefined,
+            fontSize: isXpTheme ? "11px" : undefined,
+          }}
+        >
+          Confirm
+        </Button>
+      </DialogFooter>
+    </div>
+  );
+
   return (
     <Dialog open={isOpen} onOpenChange={onOpenChange}>
       <DialogContent
-        className="bg-system7-window-bg border-2 border-black rounded-lg shadow-[2px_2px_0px_0px_rgba(0,0,0,0.5)]"
+        className={cn("max-w-[400px]", isXpTheme && "p-0 overflow-hidden")}
+        style={isXpTheme ? { fontSize: "11px" } : undefined}
         onOpenAutoFocus={(e) => {
           e.preventDefault();
           confirmButtonRef.current?.focus();
         }}
       >
-        <DialogHeader>
-          <DialogTitle className="font-normal text-[16px]">{title}</DialogTitle>
-          <DialogDescription className="sr-only">{description}</DialogDescription>
-        </DialogHeader>
-        <div className="p-4 px-6">
-          <div className="flex gap-3 items-start">
-            <img
-              src="/icons/warn.png"
-              alt="Warning"
-              className="w-[32px] h-[32px] mt-0.5 [image-rendering:pixelated]"
-              width={32}
-              height={32}
-            />
-            <p className="text-gray-900 mb-2 leading-tight font-geneva-12 text-[12px]">
-              {description}
-            </p>
-          </div>
-          <DialogFooter className="mt-4 gap-1">
-            <Button
-              variant="retro"
-              onClick={() => onOpenChange(false)}
-            >
-              Cancel
-            </Button>
-            <Button variant="retro" onClick={onConfirm} ref={confirmButtonRef}>
-              Confirm
-            </Button>
-          </DialogFooter>
-        </div>
+        {isXpTheme ? (
+          <>
+            <DialogHeader>{title}</DialogHeader>
+            <div className="window-body">{dialogContent}</div>
+          </>
+        ) : currentTheme === "macosx" ? (
+          <>
+            <DialogHeader>{title}</DialogHeader>
+            {dialogContent}
+          </>
+        ) : (
+          <>
+            <DialogHeader>
+              <DialogTitle className="font-normal text-[16px]">
+                {title}
+              </DialogTitle>
+              <DialogDescription className="sr-only">
+                {description}
+              </DialogDescription>
+            </DialogHeader>
+            {dialogContent}
+          </>
+        )}
       </DialogContent>
     </Dialog>
   );

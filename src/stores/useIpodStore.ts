@@ -36,6 +36,8 @@ interface IpodData {
   isFullScreen: boolean;
   libraryState: LibraryState;
   lastKnownVersion: number;
+  playbackHistory: string[]; // Track IDs in playback order for back functionality and avoiding recent tracks
+  historyPosition: number; // Current position in playback history (-1 means at the end)
 }
 
 async function loadDefaultTracks(): Promise<{
@@ -85,6 +87,8 @@ const initialIpodData: IpodData = {
   isFullScreen: false,
   libraryState: "uninitialized",
   lastKnownVersion: 0,
+  playbackHistory: [],
+  historyPosition: -1,
 };
 
 export interface IpodState extends IpodData {
@@ -138,17 +142,134 @@ export interface IpodState extends IpodData {
 
 const CURRENT_IPOD_STORE_VERSION = 18; // Incremented version for auto-update feature
 
+// Helper function to get unplayed track IDs from history
+function getUnplayedTrackIds(
+  tracks: Track[],
+  playbackHistory: string[]
+): string[] {
+  const playedIds = new Set(playbackHistory);
+  return tracks.map((track) => track.id).filter((id) => !playedIds.has(id));
+}
+
+// Helper function to get a random track avoiding recently played songs
+function getRandomTrackAvoidingRecent(
+  tracks: Track[],
+  playbackHistory: string[],
+  currentIndex: number
+): number {
+  if (tracks.length === 0) return -1;
+  if (tracks.length === 1) return 0;
+
+  // Get unplayed tracks first (tracks that have never been played)
+  const unplayedIds = getUnplayedTrackIds(tracks, playbackHistory);
+
+  // If we have unplayed tracks, prioritize them
+  if (unplayedIds.length > 0) {
+    const availableUnplayed = unplayedIds.filter((id) => {
+      const trackIndex = tracks.findIndex((track) => track.id === id);
+      return trackIndex !== currentIndex;
+    });
+
+    if (availableUnplayed.length > 0) {
+      const randomUnplayedId =
+        availableUnplayed[Math.floor(Math.random() * availableUnplayed.length)];
+      return tracks.findIndex((track) => track.id === randomUnplayedId);
+    }
+  }
+
+  // If no unplayed tracks, avoid recently played ones
+  // Keep a reasonable history size to avoid (e.g., half the playlist or 10 tracks, whichever is smaller)
+  const avoidCount = Math.min(Math.floor(tracks.length / 2), 10);
+  const recentTrackIds = playbackHistory.slice(-avoidCount);
+  const recentIds = new Set(recentTrackIds);
+
+  // Find tracks that haven't been played recently
+  const availableIndices = tracks
+    .map((_, index) => index)
+    .filter((index) => {
+      const trackId = tracks[index].id;
+      return !recentIds.has(trackId) && index !== currentIndex;
+    });
+
+  if (availableIndices.length > 0) {
+    return availableIndices[
+      Math.floor(Math.random() * availableIndices.length)
+    ];
+  }
+
+  // If all tracks have been played recently, just pick any track except current
+  const allIndicesExceptCurrent = tracks
+    .map((_, index) => index)
+    .filter((index) => index !== currentIndex);
+
+  if (allIndicesExceptCurrent.length > 0) {
+    return allIndicesExceptCurrent[
+      Math.floor(Math.random() * allIndicesExceptCurrent.length)
+    ];
+  }
+
+  // Fallback: return current index if it's the only option
+  return currentIndex;
+}
+
+// Helper function to update playback history
+function updatePlaybackHistory(
+  playbackHistory: string[],
+  trackId: string,
+  maxHistory: number = 50
+): string[] {
+  // Remove the track if it's already in history (to avoid duplicates when going back/forward)
+  const filtered = playbackHistory.filter((id) => id !== trackId);
+  // Add the track ID to the end of history
+  const updated = [...filtered, trackId];
+  // Keep only the most recent tracks
+  return updated.slice(-maxHistory);
+}
+
 export const useIpodStore = create<IpodState>()(
   persist(
     (set, get) => ({
       ...initialIpodData,
       // --- Actions ---
       setCurrentIndex: (index) =>
-        set({ currentIndex: index, lyricsTranslationRequest: null }),
+        set((state) => {
+          // Only update playback history if we're actually changing tracks
+          if (
+            index !== state.currentIndex &&
+            index >= 0 &&
+            index < state.tracks.length
+          ) {
+            const currentTrackId = state.tracks[state.currentIndex]?.id;
+            const newPlaybackHistory = currentTrackId
+              ? updatePlaybackHistory(state.playbackHistory, currentTrackId)
+              : state.playbackHistory;
+
+            return {
+              currentIndex: index,
+              lyricsTranslationRequest: null,
+              playbackHistory: newPlaybackHistory,
+              historyPosition: -1,
+            };
+          }
+
+          return {
+            currentIndex: index,
+            lyricsTranslationRequest: null,
+          };
+        }),
       toggleLoopCurrent: () =>
         set((state) => ({ loopCurrent: !state.loopCurrent })),
       toggleLoopAll: () => set((state) => ({ loopAll: !state.loopAll })),
-      toggleShuffle: () => set((state) => ({ isShuffled: !state.isShuffled })),
+      toggleShuffle: () =>
+        set((state) => {
+          const newShuffleState = !state.isShuffled;
+          return {
+            isShuffled: newShuffleState,
+            // Clear playback history when turning shuffle on to start fresh
+            playbackHistory: newShuffleState ? [] : state.playbackHistory,
+            historyPosition: newShuffleState ? -1 : state.historyPosition,
+          };
+        }),
       togglePlay: () => set((state) => ({ isPlaying: !state.isPlaying })),
       setIsPlaying: (playing) => set({ isPlaying: playing }),
       toggleVideo: () => set((state) => ({ showVideo: !state.showVideo })),
@@ -166,6 +287,8 @@ export const useIpodStore = create<IpodState>()(
           isPlaying: true,
           lyricsTranslationRequest: null,
           libraryState: "loaded",
+          playbackHistory: [], // Clear playback history when adding new tracks
+          historyPosition: -1,
         })),
       clearLibrary: () =>
         set({
@@ -174,6 +297,8 @@ export const useIpodStore = create<IpodState>()(
           isPlaying: false,
           lyricsTranslationRequest: null,
           libraryState: "cleared",
+          playbackHistory: [], // Clear playback history when clearing library
+          historyPosition: -1,
         }),
       resetLibrary: async () => {
         const { tracks, version } = await loadDefaultTracks();
@@ -184,41 +309,104 @@ export const useIpodStore = create<IpodState>()(
           lyricsTranslationRequest: null,
           libraryState: "loaded",
           lastKnownVersion: version,
+          playbackHistory: [], // Clear playback history when resetting library
+          historyPosition: -1,
         });
       },
       nextTrack: () =>
         set((state) => {
           if (state.tracks.length === 0)
             return { currentIndex: -1, lyricsTranslationRequest: null };
-          let next = state.isShuffled
-            ? Math.floor(Math.random() * state.tracks.length)
-            : (state.currentIndex + 1) % state.tracks.length;
-          if (
-            state.isShuffled &&
-            next === state.currentIndex &&
-            state.tracks.length > 1
-          ) {
-            // Ensure shuffle doesn't pick the same song if possible
-            next = (next + 1) % state.tracks.length;
+
+          // Add current track to history before moving to next
+          const currentTrackId = state.tracks[state.currentIndex]?.id;
+          let newPlaybackHistory = state.playbackHistory;
+          if (currentTrackId && !state.loopCurrent) {
+            newPlaybackHistory = updatePlaybackHistory(
+              state.playbackHistory,
+              currentTrackId
+            );
           }
+
+          let next: number;
+
+          if (state.loopCurrent) {
+            // If looping current track, stay on the same track
+            next = state.currentIndex;
+          } else if (state.isShuffled) {
+            // Shuffle mode: pick a random track avoiding recent ones
+            next = getRandomTrackAvoidingRecent(
+              state.tracks,
+              newPlaybackHistory,
+              state.currentIndex
+            );
+          } else {
+            // Sequential mode
+            next = (state.currentIndex + 1) % state.tracks.length;
+
+            // If we've reached the end and loop all is off, stop
+            if (!state.loopAll && next === 0) {
+              return {
+                currentIndex: state.tracks.length - 1,
+                isPlaying: false,
+                lyricsTranslationRequest: null,
+              };
+            }
+          }
+
           return {
             currentIndex: next,
             isPlaying: true,
             lyricsTranslationRequest: null,
+            playbackHistory: newPlaybackHistory,
+            historyPosition: -1, // Always reset to end when moving forward
           };
         }),
       previousTrack: () =>
         set((state) => {
           if (state.tracks.length === 0)
             return { currentIndex: -1, lyricsTranslationRequest: null };
-          const prev = state.isShuffled
-            ? Math.floor(Math.random() * state.tracks.length)
-            : (state.currentIndex - 1 + state.tracks.length) %
+
+          let prev: number;
+          let newPlaybackHistory = state.playbackHistory;
+
+          if (state.isShuffled && state.playbackHistory.length > 0) {
+            // In shuffle mode, go back to the last played track from history
+            const lastTrackId =
+              state.playbackHistory[state.playbackHistory.length - 1];
+            const lastTrackIndex = state.tracks.findIndex(
+              (track) => track.id === lastTrackId
+            );
+
+            if (
+              lastTrackIndex !== -1 &&
+              lastTrackIndex !== state.currentIndex
+            ) {
+              // Found the previous track in history
+              prev = lastTrackIndex;
+              // Remove it from history since we're going back to it
+              newPlaybackHistory = state.playbackHistory.slice(0, -1);
+            } else {
+              // No valid history, pick a random track
+              prev = getRandomTrackAvoidingRecent(
+                state.tracks,
+                state.playbackHistory,
+                state.currentIndex
+              );
+            }
+          } else {
+            // Sequential mode or no history
+            prev =
+              (state.currentIndex - 1 + state.tracks.length) %
               state.tracks.length;
+          }
+
           return {
             currentIndex: prev,
             isPlaying: true,
             lyricsTranslationRequest: null,
+            playbackHistory: newPlaybackHistory,
+            historyPosition: -1,
           };
         }),
       setShowVideo: (show) => set({ showVideo: show }),
@@ -271,6 +459,8 @@ export const useIpodStore = create<IpodState>()(
             isPlaying: false,
             lyricsTranslationRequest: null,
             libraryState: "loaded",
+            playbackHistory: [], // Clear playback history when importing library
+            historyPosition: -1,
           });
         } catch (error) {
           console.error("Failed to import library:", error);
@@ -291,6 +481,8 @@ export const useIpodStore = create<IpodState>()(
             currentIndex: tracks.length > 0 ? 0 : -1,
             libraryState: "loaded",
             lastKnownVersion: version,
+            playbackHistory: [], // Clear playback history when initializing library
+            historyPosition: -1,
           });
         }
       },

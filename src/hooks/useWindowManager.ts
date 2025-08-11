@@ -9,6 +9,7 @@ import { appIds, AppId } from "@/config/appIds";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSound, Sounds } from "./useSound";
 import { getWindowConfig } from "@/config/appRegistry";
+import { useThemeStore } from "@/stores/useThemeStore";
 
 interface UseWindowManagerProps {
   appId: AppId;
@@ -25,6 +26,10 @@ export const useWindowManager = ({
     instanceId ? state.instances[instanceId] : null
   );
   const config = getWindowConfig(appId);
+
+  // Theme-dependent constraints
+  const currentTheme = useThemeStore((state) => state.current);
+  const isXpTheme = currentTheme === "xp" || currentTheme === "win98";
 
   // Helper to compute default window state (mirrors previous logic)
   const computeDefaultWindowState = (): {
@@ -97,6 +102,22 @@ export const useWindowManager = ({
     // On iPadOS, the home indicator height is typically 20px
     return !isNaN(safeAreaInset) ? safeAreaInset : isMobile ? 20 : 0;
   }, [isMobile]);
+  // Centralized insets per theme for this hook
+  const computeInsets = useCallback(() => {
+    const safe = getSafeAreaBottomInset();
+    const menuBarHeight =
+      currentTheme === "system7" ? 30 : currentTheme === "macosx" ? 25 : 0;
+    const taskbarHeight = isXpTheme ? 30 : 0;
+    const topInset = menuBarHeight;
+    const bottomInset = taskbarHeight + safe;
+    return {
+      menuBarHeight,
+      taskbarHeight,
+      safeAreaBottom: safe,
+      topInset,
+      bottomInset,
+    };
+  }, [currentTheme, isXpTheme, getSafeAreaBottomInset]);
 
   const { play: playMoveMoving } = useSound(Sounds.WINDOW_MOVE_MOVING);
   const { play: playMoveStop } = useSound(Sounds.WINDOW_MOVE_STOP);
@@ -113,10 +134,8 @@ export const useWindowManager = ({
 
   const maximizeWindowHeight = useCallback(
     (maxHeightConstraint?: number | string) => {
-      const menuBarHeight = 30;
-      const safeAreaBottom = getSafeAreaBottomInset();
-      const maxPossibleHeight =
-        window.innerHeight - menuBarHeight - safeAreaBottom;
+      const { topInset, bottomInset } = computeInsets();
+      const maxPossibleHeight = window.innerHeight - topInset - bottomInset;
       const maxHeight = maxHeightConstraint
         ? typeof maxHeightConstraint === "string"
           ? parseInt(maxHeightConstraint)
@@ -130,7 +149,7 @@ export const useWindowManager = ({
       }));
       setWindowPosition((prev) => ({
         ...prev,
-        y: menuBarHeight,
+        y: topInset,
       }));
       if (instanceId) {
         updateInstanceWindowState(instanceId, windowPosition, {
@@ -145,7 +164,7 @@ export const useWindowManager = ({
       }
     },
     [
-      getSafeAreaBottomInset,
+      computeInsets,
       updateWindowState,
       updateInstanceWindowState,
       appId,
@@ -210,7 +229,8 @@ export const useWindowManager = ({
 
         const newX = clientX - dragOffset.x;
         const newY = clientY - dragOffset.y;
-        const menuBarHeight = 30;
+
+        const { topInset: menuBarHeight, taskbarHeight } = computeInsets();
 
         // Start playing move sound in a loop when actual movement starts
         if (!moveAudioRef.current && !isMobile) {
@@ -223,14 +243,14 @@ export const useWindowManager = ({
           setWindowPosition({ x: 0, y: Math.max(menuBarHeight, newY) });
         } else {
           const maxX = window.innerWidth - windowSize.width;
-          const maxY = window.innerHeight - windowSize.height;
+          const maxY = window.innerHeight - windowSize.height - taskbarHeight;
           const x = Math.min(Math.max(0, newX), maxX);
-          const y = Math.min(Math.max(menuBarHeight, newY), maxY);
+          const y = Math.min(Math.max(menuBarHeight, newY), Math.max(0, maxY));
           setWindowPosition({ x, y });
         }
       }
 
-      if (resizeType && (resizeType.match(/^[ns]$/) || !isMobile)) {
+      if (resizeType) {
         e.preventDefault();
         const clientX =
           "touches" in e ? e.touches[0].clientX : (e as MouseEvent).clientX;
@@ -243,9 +263,8 @@ export const useWindowManager = ({
         const minWidth = config.minSize?.width || 260;
         const minHeight = config.minSize?.height || 200;
         const maxWidth = window.innerWidth;
-        const safeAreaBottom = getSafeAreaBottomInset();
+        const { safeAreaBottom, topInset: menuBarHeight } = computeInsets();
         const maxHeight = window.innerHeight - safeAreaBottom;
-        const menuBarHeight = 30;
 
         let newWidth = resizeStart.width;
         let newHeight = resizeStart.height;
@@ -281,7 +300,7 @@ export const useWindowManager = ({
             Math.max(resizeStart.height + deltaY, minHeight),
             maxPossibleHeight
           );
-        } else if (resizeType.includes("n") && !isMobile) {
+        } else if (resizeType.includes("n")) {
           const maxPossibleHeight =
             resizeStart.height + (resizeStart.top - menuBarHeight);
           const potentialHeight = Math.min(
@@ -387,6 +406,7 @@ export const useWindowManager = ({
     updateWindowState,
     updateInstanceWindowState,
     instanceId,
+    isXpTheme,
   ]);
 
   return {

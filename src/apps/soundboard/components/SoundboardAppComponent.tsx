@@ -13,6 +13,7 @@ import { AppProps } from "../../base/types";
 import { SoundboardMenuBar } from "./SoundboardMenuBar";
 import { appMetadata } from "..";
 import { useSoundboardStore } from "@/stores/useSoundboardStore";
+import { useThemeStore } from "@/stores/useThemeStore";
 
 interface ImportedSlot {
   audioData: string | null;
@@ -56,6 +57,10 @@ export function SoundboardAppComponent({
   );
   const hasInitialized = useSoundboardStore((state) => state.hasInitialized);
 
+  // Get current theme
+  const currentTheme = useThemeStore((state) => state.current);
+  const isXpTheme = currentTheme === "xp" || currentTheme === "win98";
+
   useEffect(() => {
     if (!hasInitialized) {
       initializeBoards();
@@ -93,7 +98,13 @@ export function SoundboardAppComponent({
   const [aboutDialogOpen, setAboutDialogOpen] = useState(false);
   const [audioDevices, setAudioDevices] = useState<MediaDeviceInfo[]>([]);
   const importInputRef = useRef<HTMLInputElement>(null);
-  const [showWaveforms, setShowWaveforms] = useState(true);
+  // Disable waveforms by default on mobile Safari to prevent initial freeze
+  const isMobileSafari =
+    typeof navigator !== "undefined" &&
+    /Safari/.test(navigator.userAgent) &&
+    /Mobile|iP(hone|ad|od)/.test(navigator.userAgent) &&
+    !/CriOS|FxiOS|EdgiOS/.test(navigator.userAgent);
+  const [showWaveforms, setShowWaveforms] = useState(!isMobileSafari);
   const [showEmojis, setShowEmojis] = useState(true);
   const activeSlotRef = useRef<number | null>(null);
 
@@ -312,6 +323,31 @@ export function SoundboardAppComponent({
     }
   };
 
+  const menuBar = (
+    <SoundboardMenuBar
+      onClose={onClose}
+      isWindowOpen={isWindowOpen}
+      onNewBoard={addNewBoard}
+      onImportBoard={() => importInputRef.current?.click()}
+      onExportBoard={exportBoard}
+      onReloadBoard={reloadFromJson}
+      onReloadAllSounds={reloadFromAllSounds}
+      onRenameBoard={() => setIsEditingTitle(true)}
+      onDeleteBoard={() => {
+        if (activeBoardId && boards.length > 1) {
+          storeDeleteBoard(activeBoardId);
+        }
+      }}
+      canDeleteBoard={boards.length > 1}
+      onShowHelp={() => setHelpDialogOpen(true)}
+      onShowAbout={() => setAboutDialogOpen(true)}
+      showWaveforms={showWaveforms}
+      onToggleWaveforms={setShowWaveforms}
+      showEmojis={showEmojis}
+      onToggleEmojis={setShowEmojis}
+    />
+  );
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!isForeground || !activeBoard) return;
@@ -362,30 +398,13 @@ export function SoundboardAppComponent({
 
   return (
     <>
-      <SoundboardMenuBar
-        onClose={onClose}
-        isWindowOpen={isWindowOpen}
-        onNewBoard={addNewBoard}
-        onImportBoard={() => importInputRef.current?.click()}
-        onExportBoard={exportBoard}
-        onReloadBoard={reloadFromJson}
-        onReloadAllSounds={reloadFromAllSounds}
-        onRenameBoard={() => setIsEditingTitle(true)}
-        onDeleteBoard={() => {
-          if (activeBoardId && boards.length > 1) {
-            storeDeleteBoard(activeBoardId);
-          }
-        }}
-        canDeleteBoard={boards.length > 1}
-        onShowHelp={() => setHelpDialogOpen(true)}
-        onShowAbout={() => setAboutDialogOpen(true)}
-        showWaveforms={showWaveforms}
-        onToggleWaveforms={setShowWaveforms}
-        showEmojis={showEmojis}
-        onToggleEmojis={setShowEmojis}
-      />
+      {!isXpTheme && isForeground && menuBar}
       <WindowFrame
-        title="Soundboard"
+        title={
+          isEditingTitle
+            ? "Soundboard"
+            : activeBoard?.name || `Soundboard ${activeBoardId}`
+        }
         onClose={onClose}
         isForeground={isForeground}
         appId="soundboard"
@@ -393,66 +412,73 @@ export function SoundboardAppComponent({
         instanceId={instanceId}
         onNavigateNext={onNavigateNext}
         onNavigatePrevious={onNavigatePrevious}
+        menuBar={isXpTheme ? menuBar : undefined}
         windowConstraints={{
           minHeight: window.innerWidth >= 768 ? 475 : 625,
         }}
       >
-        <input
-          type="file"
-          ref={importInputRef}
-          className="hidden"
-          accept="application/json"
-          onChange={handleImportBoard}
-        />
+        <div
+          className={`h-full w-full flex flex-col md:flex-row ${
+            isXpTheme ? "border-t border-[#919b9c]" : ""
+          }`}
+        >
+          <input
+            type="file"
+            ref={importInputRef}
+            className="hidden"
+            accept="application/json"
+            onChange={handleImportBoard}
+          />
 
-        <BoardList
-          boards={boards}
-          activeBoardId={activeBoardId}
-          onBoardSelect={setActiveBoardId}
-          onNewBoard={addNewBoard}
-          selectedDeviceId={selectedDeviceId || ""}
-          onDeviceSelect={storeSetSelectedDeviceId}
-          audioDevices={audioDevices}
-          micPermissionGranted={micPermissionGranted}
-        />
+          <BoardList
+            boards={boards}
+            activeBoardId={activeBoardId}
+            onBoardSelect={setActiveBoardId}
+            onNewBoard={addNewBoard}
+            selectedDeviceId={selectedDeviceId || ""}
+            onDeviceSelect={storeSetSelectedDeviceId}
+            audioDevices={audioDevices}
+            micPermissionGranted={micPermissionGranted}
+          />
 
-        <SoundGrid
-          board={activeBoard}
-          playbackStates={playbackStates}
-          isEditingTitle={isEditingTitle}
-          onTitleChange={(name) => updateBoardName(name)}
-          onTitleBlur={(name) => {
-            updateBoardName(name);
-            setIsEditingTitle(false);
-          }}
-          onTitleKeyDown={(e) => {
-            if (e.key === "Enter") {
-              updateBoardName(e.currentTarget.value);
+          <SoundGrid
+            board={activeBoard}
+            playbackStates={playbackStates}
+            isEditingTitle={isEditingTitle}
+            onTitleChange={(name) => updateBoardName(name)}
+            onTitleBlur={(name) => {
+              updateBoardName(name);
               setIsEditingTitle(false);
+            }}
+            onTitleKeyDown={(e) => {
+              if (e.key === "Enter") {
+                updateBoardName(e.currentTarget.value);
+                setIsEditingTitle(false);
+              }
+            }}
+            onSlotClick={handleSlotClick}
+            onSlotDelete={deleteSlot}
+            onSlotEmojiClick={(index) =>
+              setDialogState({
+                type: "emoji",
+                isOpen: true,
+                slotIndex: index,
+                value: activeBoard.slots[index]?.emoji || "",
+              })
             }
-          }}
-          onSlotClick={handleSlotClick}
-          onSlotDelete={deleteSlot}
-          onSlotEmojiClick={(index) =>
-            setDialogState({
-              type: "emoji",
-              isOpen: true,
-              slotIndex: index,
-              value: activeBoard.slots[index]?.emoji || "",
-            })
-          }
-          onSlotTitleClick={(index) =>
-            setDialogState({
-              type: "title",
-              isOpen: true,
-              slotIndex: index,
-              value: activeBoard.slots[index]?.title || "",
-            })
-          }
-          setIsEditingTitle={setIsEditingTitle}
-          showWaveforms={showWaveforms}
-          showEmojis={showEmojis}
-        />
+            onSlotTitleClick={(index) =>
+              setDialogState({
+                type: "title",
+                isOpen: true,
+                slotIndex: index,
+                value: activeBoard.slots[index]?.title || "",
+              })
+            }
+            setIsEditingTitle={setIsEditingTitle}
+            showWaveforms={showWaveforms}
+            showEmojis={showEmojis}
+          />
+        </div>
 
         <EmojiDialog
           isOpen={dialogState.isOpen && dialogState.type === "emoji"}

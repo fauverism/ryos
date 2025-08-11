@@ -1,4 +1,6 @@
-import { streamText, smoothStream, type Message } from "ai";
+import { streamText, smoothStream, type Message, CoreMessage } from "ai";
+import * as RateLimit from "./utils/rate-limit";
+import { getEffectiveOrigin, isAllowedOrigin, preflightIfNeeded } from "./utils/cors.js";
 import { SupportedModel, DEFAULT_MODEL, getModelInstance } from "./utils/aiModels";
 import { Redis } from "@upstash/redis";
 import { normalizeUrlForCacheKey } from "./utils/url";
@@ -8,11 +10,7 @@ import {
 } from "./utils/aiPrompts";
 import { SUPPORTED_AI_MODELS } from "../src/types/aiModels";
 
-// Allowed origins for API requests (reuse list from chat.ts)
-const ALLOWED_ORIGINS = new Set([
-  "https://os.ryo.lu",
-  "http://localhost:3000",
-]);
+// CORS handled via shared utils
 
 // After ALLOWED_ORIGINS const block, add Redis setup and cache prefix
 
@@ -48,10 +46,7 @@ interface IEGenerateRequestBody {
 
 // --- Utility Functions ----------------------------------------------------
 
-const isValidOrigin = (origin: string | null): boolean => {
-  if (!origin) return false;
-  return ALLOWED_ORIGINS.has(origin);
-};
+const isValidOrigin = (origin: string | null): boolean => isAllowedOrigin(origin);
 
 // --- Edge Runtime Config --------------------------------------------------
 
@@ -134,22 +129,13 @@ ${RYO_PERSONA_INSTRUCTIONS}`;
 
 export default async function handler(req: Request) {
   // CORS / Origin validation
-  const origin = req.headers.get("origin");
-  if (!isValidOrigin(origin)) {
-    return new Response("Unauthorized", { status: 403 });
-  }
-
-  const validOrigin = origin as string;
-
-  // CORS preflight
+  const effectiveOrigin = getEffectiveOrigin(req);
   if (req.method === "OPTIONS") {
-    return new Response(null, {
-      headers: {
-        "Access-Control-Allow-Origin": validOrigin,
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
+    const resp = preflightIfNeeded(req, ["POST", "OPTIONS"], effectiveOrigin);
+    if (resp) return resp;
+  }
+  if (!isValidOrigin(effectiveOrigin)) {
+    return new Response("Unauthorized", { status: 403 });
   }
 
   if (req.method !== "POST") {
@@ -157,6 +143,71 @@ export default async function handler(req: Request) {
   }
 
   try {
+    // ---------------------------
+    // Rate limiting (burst + budget per IP)
+    // ---------------------------
+    try {
+      const ip = RateLimit.getClientIp(req);
+      const BURST_WINDOW = 60; // 1 minute
+      const BURST_LIMIT = 3;
+      const BUDGET_WINDOW = 5 * 60 * 60; // 5 hours
+      const BUDGET_LIMIT = 10;
+
+      const burstKey = RateLimit.makeKey(["rl", "ie", "burst", "ip", ip]);
+      const budgetKey = RateLimit.makeKey(["rl", "ie", "budget", "ip", ip]);
+
+      const burst = await RateLimit.checkCounterLimit({
+        key: burstKey,
+        windowSeconds: BURST_WINDOW,
+        limit: BURST_LIMIT,
+      });
+      if (!burst.allowed) {
+        const headers = new Headers({
+          "Retry-After": String(burst.resetSeconds ?? BURST_WINDOW),
+          "Content-Type": "application/json",
+          "Access-Control-Allow-Origin": effectiveOrigin,
+        });
+        return new Response(
+          JSON.stringify({
+            error: "rate_limit_exceeded",
+            scope: "burst",
+            limit: burst.limit,
+            windowSeconds: burst.windowSeconds,
+            resetSeconds: burst.resetSeconds,
+            identifier: `ip:${ip}`,
+          }),
+          { status: 429, headers }
+        );
+      }
+
+      const budget = await RateLimit.checkCounterLimit({
+        key: budgetKey,
+        windowSeconds: BUDGET_WINDOW,
+        limit: BUDGET_LIMIT,
+      });
+      if (!budget.allowed) {
+        const headers = new Headers({
+          "Retry-After": String(budget.resetSeconds ?? BUDGET_WINDOW),
+          "Content-Type": "application/json",
+          "Access-Control-Allow-Origin": effectiveOrigin,
+        });
+        return new Response(
+          JSON.stringify({
+            error: "rate_limit_exceeded",
+            scope: "budget",
+            limit: budget.limit,
+            windowSeconds: budget.windowSeconds,
+            resetSeconds: budget.resetSeconds,
+            identifier: `ip:${ip}`,
+          }),
+          { status: 429, headers }
+        );
+      }
+    } catch (e) {
+      // Fail open on limiter error to avoid blocking
+      console.error("IE generate rate-limit error", e);
+    }
+
     const requestId = generateRequestId();
     const startTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const urlObj = new URL(req.url);
@@ -219,7 +270,7 @@ export default async function handler(req: Request) {
     const result = streamText({
       model: selectedModel,
       system: STATIC_SYSTEM_PROMPT,
-      messages: enrichedMessages,
+      messages: enrichedMessages as CoreMessage[],
       // We assume prompt/messages already include necessary system/user details
       temperature: 0.7,
       maxTokens: 4000,
@@ -261,7 +312,7 @@ export default async function handler(req: Request) {
     const response = result.toDataStreamResponse();
 
     const headers = new Headers(response.headers);
-    headers.set("Access-Control-Allow-Origin", validOrigin);
+    headers.set("Access-Control-Allow-Origin", effectiveOrigin!);
 
     const resp = new Response(response.body, {
       status: response.status,

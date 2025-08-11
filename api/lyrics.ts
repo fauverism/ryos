@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { Redis } from "@upstash/redis";
+import { getEffectiveOrigin, isAllowedOrigin, preflightIfNeeded } from "./utils/cors.js";
 
 // Vercel Edge Function configuration
 export const config = {
@@ -141,6 +142,12 @@ export default async function handler(req: Request) {
   const requestId = generateRequestId();
   logRequest(req.method, req.url, null, requestId);
 
+  if (req.method === "OPTIONS") {
+    const effectiveOrigin = getEffectiveOrigin(req);
+    const resp = preflightIfNeeded(req, ["POST", "OPTIONS"], effectiveOrigin);
+    if (resp) return resp;
+  }
+
   if (req.method !== "POST") {
     logError(requestId, "Method not allowed", null);
     return new Response("Method not allowed", { status: 405 });
@@ -149,6 +156,13 @@ export default async function handler(req: Request) {
   // Parse and validate request body
   let body: LyricsRequest;
   try {
+    const effectiveOrigin = getEffectiveOrigin(req);
+    if (!isAllowedOrigin(effectiveOrigin)) {
+      return new Response("Unauthorized", { status: 403 });
+    }
+
+    // Rate limiting removed - no longer limiting lyrics search requests
+
     body = LyricsRequestSchema.parse(await req.json());
   } catch {
     logError(requestId, "Invalid request body", null);
@@ -190,6 +204,7 @@ export default async function handler(req: Request) {
         headers: {
           "Content-Type": "application/json",
           "X-Lyrics-Cache": "HIT",
+          "Access-Control-Allow-Origin": getEffectiveOrigin(req)!,
         },
       });
     }
@@ -308,22 +323,22 @@ export default async function handler(req: Request) {
         console.error("Redis cache write failed (lyrics)", err);
       }
 
-      return new Response(JSON.stringify(result), {
-        headers: { "Content-Type": "application/json" },
-      });
+    return new Response(JSON.stringify(result), {
+      headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": getEffectiveOrigin(req)! },
+    });
     }
 
     // If loop completes without returning, we failed to fetch lyrics
     return new Response(
       JSON.stringify({ error: "Lyrics not found for given query" }),
-      { status: 404, headers: { "Content-Type": "application/json" } }
+      { status: 404, headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": getEffectiveOrigin(req)! } }
     );
   } catch (error: unknown) {
     logError(requestId, "Error fetching lyrics", error);
     console.error("Error fetching lyrics:", error);
     return new Response(JSON.stringify({ error: "Unexpected server error" }), {
       status: 500,
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": getEffectiveOrigin(req)! },
     });
   }
 }

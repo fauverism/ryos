@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { helpItems, appMetadata } from "..";
 import { useSound, Sounds } from "@/hooks/useSound";
 import { isMobileDevice } from "@/utils/device";
+import { useThemeStore } from "@/stores/useThemeStore";
 
 const BOARD_SIZE = 9;
 const MINES_COUNT = 10;
@@ -27,15 +28,25 @@ function useLongPress(
 ) {
   const [timeoutId, setTimeoutId] = useState<NodeJS.Timeout>();
   const longPressTriggeredRef = useRef(false);
+  const lastButtonRef = useRef<number | null>(null);
+  const lastWasTouchRef = useRef(false);
 
   const start = useCallback(
     (e: React.TouchEvent | React.MouseEvent) => {
       if (shouldPreventDefault && e.target) {
         e.preventDefault();
       }
-      // Reset the flag when starting a new gesture
       longPressTriggeredRef.current = false;
-      
+
+      if ("touches" in e) {
+        lastWasTouchRef.current = true;
+        lastButtonRef.current = null;
+      } else {
+        const me = e as React.MouseEvent;
+        lastWasTouchRef.current = false;
+        lastButtonRef.current = typeof me.button === "number" ? me.button : 0;
+      }
+
       const timer = setTimeout(() => {
         onLongPress(e);
         longPressTriggeredRef.current = true;
@@ -51,15 +62,23 @@ function useLongPress(
         clearTimeout(timeoutId);
       }
       setTimeoutId(undefined);
-      
-      // Use ref to ensure we have the most current value
-      if (shouldTriggerClick && !longPressTriggeredRef.current && onClick) {
+
+      const isRightClick = lastButtonRef.current === 2;
+      const allowClick =
+        shouldTriggerClick &&
+        !longPressTriggeredRef.current &&
+        // trigger for touch or primary button only
+        (lastWasTouchRef.current || !isRightClick);
+
+      if (allowClick) {
         onClick();
       }
-      
+
       // Reset after a small delay to prevent race conditions
       setTimeout(() => {
         longPressTriggeredRef.current = false;
+        lastButtonRef.current = null;
+        lastWasTouchRef.current = false;
       }, 100);
     },
     [onClick, timeoutId]
@@ -120,24 +139,16 @@ function Cell({
   };
 
   const handleContextMenu = (e: React.MouseEvent) => {
-    // On mobile, prevent context menu since we use long press for flagging
-    if (isMobileDevice()) {
-      e.preventDefault();
-      return;
-    }
-    // On desktop, allow right-click for flagging
+    // Always prevent native context menu; we handle flagging ourselves
+    e.preventDefault();
     onCellRightClick(e, rowIndex, colIndex);
   };
 
   return (
     <button
       key={`${rowIndex}-${colIndex}`}
-      className={`w-7 h-7 flex items-center justify-center text-sm font-bold rounded-none select-none touch-none
-        ${
-          cell.isRevealed
-            ? "bg-[#d1d1d1] border border-t-gray-600 border-l-gray-600 border-r-[#f0f0f0] border-b-[#f0f0f0]"
-            : "bg-[#c0c0c0] border-2 border-t-white border-l-white border-r-gray-800 border-b-gray-800 hover:bg-[#d0d0d0] active:border active:border-gray-600"
-        }`}
+      className={`w-7 h-7 flex items-center justify-center text-sm font-bold rounded-none select-none touch-none minesweeper-cell
+        ${cell.isRevealed ? "minesweeper-revealed" : "minesweeper-hidden"}`}
       {...longPressHandlers}
       onContextMenu={handleContextMenu}
       onDoubleClick={handleDoubleClick}
@@ -184,6 +195,43 @@ export function MinesweeperAppComponent({
   const { play: playMineHit } = useSound(Sounds.ALERT_BONK, 0.3);
   const { play: playGameWin } = useSound(Sounds.ALERT_INDIGO, 0.3);
   const { play: playFlag } = useSound(Sounds.BUTTON_CLICK, 0.3);
+
+  // Add CSS to override global button styles
+  const minesweeperStyles = `
+    .minesweeper-cell {
+      font-size: 11px !important;
+      box-sizing: border-box !important;
+      border: none !important;
+      background: #c0c0c0 !important;
+      border-radius: 0 !important;
+      box-shadow: none !important;
+    }
+    .minesweeper-hidden {
+      border: none !important;
+      /* 98.css raised look */
+      box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #ffffff,
+        inset -2px -2px grey, inset 2px 2px #dfdfdf !important;
+    }
+    .minesweeper-hidden:hover {
+      background-color: #d0d0d0 !important;
+    }
+    .minesweeper-hidden:active {
+      /* pressed look */
+      box-shadow: inset -1px -1px #ffffff, inset 1px 1px #0a0a0a,
+        inset -2px -2px #dfdfdf, inset 2px 2px grey !important;
+    }
+    .minesweeper-cell:focus {
+      outline: 1px dotted #000 !important;
+      outline-offset: -4px !important;
+    }
+    .minesweeper-revealed {
+      background: #d1d1d1 !important;
+      border-top: 1px solid #808080 !important;
+      border-left: 1px solid #808080 !important;
+      border-right: 1px solid #f0f0f0 !important;
+      border-bottom: 1px solid #f0f0f0 !important;
+    }
+  `;
 
   function initializeBoard(): CellContent[][] {
     const board = Array(BOARD_SIZE)
@@ -391,16 +439,25 @@ export function MinesweeperAppComponent({
     setRemainingMines(MINES_COUNT);
   }
 
+  const currentTheme = useThemeStore((state) => state.current);
+  const isXpTheme = currentTheme === "xp" || currentTheme === "win98";
+  const isMacTheme = currentTheme === "macosx";
+
+  const menuBar = (
+    <MinesweeperMenuBar
+      onClose={onClose}
+      onShowHelp={() => setIsHelpDialogOpen(true)}
+      onShowAbout={() => setIsAboutDialogOpen(true)}
+      onNewGame={() => setIsNewGameDialogOpen(true)}
+    />
+  );
+
   if (!isWindowOpen) return null;
 
   return (
     <>
-      <MinesweeperMenuBar
-        onClose={onClose}
-        onShowHelp={() => setIsHelpDialogOpen(true)}
-        onShowAbout={() => setIsAboutDialogOpen(true)}
-        onNewGame={() => setIsNewGameDialogOpen(true)}
-      />
+      <style>{minesweeperStyles}</style>
+      {!isXpTheme && isForeground && menuBar}
       <WindowFrame
         title="Minesweeper"
         onClose={onClose}
@@ -410,6 +467,7 @@ export function MinesweeperAppComponent({
         instanceId={instanceId}
         onNavigateNext={onNavigateNext}
         onNavigatePrevious={onNavigatePrevious}
+        menuBar={isXpTheme ? menuBar : undefined}
         windowConstraints={{
           minWidth: 270,
           maxWidth: 270,
@@ -421,32 +479,52 @@ export function MinesweeperAppComponent({
             <div className="flex-1 bg-[#8a9a8a] text-[#1a2a1a] text-lg px-2 py-0.5 border border-t-gray-800 border-l-gray-800 border-r-white border-b-white shadow-inner [text-shadow:1px_1px_0px_rgba(0,0,0,0.2)] h-[48px] flex items-center">
               <div className="flex items-center justify-between text-sm relative w-full">
                 <div className="flex flex-col items-start w-[80px]">
-                  <span className="font-[ChicagoKare] text-lg leading-none mt-1">
+                  <span
+                    className={`font-[ChicagoKare] text-lg leading-none ${
+                      isMacTheme ? "mt-0 mb-1" : "mt-1"
+                    }`}
+                  >
                     {remainingMines}
                   </span>
-                  <span className="font-[Geneva-9] text-[16px] mt-[-6px]">
+                  <span
+                    className={`font-[Geneva-9] ${
+                      isMacTheme ? "text-xs" : "text-[16px]"
+                    } mt-[-6px]`}
+                  >
                     Left
                   </span>
                 </div>
                 <div className="flex flex-col items-center absolute left-1/2 -translate-x-1/2">
                   <Button
-                    variant="default"
+                    variant={isMacTheme ? "secondary" : "default"}
                     size="sm"
                     onClick={() =>
                       gameOver || gameWon
                         ? startNewGame()
                         : setIsNewGameDialogOpen(true)
                     }
-                    className="aspect-square h-[34px] flex items-center justify-center text-xl leading-none bg-[#c0c0c0] hover:bg-[#d0d0d0] border-2 border-t-white border-l-white border-r-gray-800 border-b-gray-800 active:border active:border-gray-600 shadow-none p-0"
+                    className={
+                      isMacTheme
+                        ? "!w-[34px] !h-[34px] aspect-square !rounded-full overflow-hidden flex items-center justify-center text-xl leading-none !p-0"
+                        : "aspect-square h-[34px] flex items-center justify-center text-xl leading-none bg-[#c0c0c0] hover:bg-[#d0d0d0] border-2 border-t-white border-l-white border-r-gray-800 border-b-gray-800 active:border active:border-gray-600 shadow-none p-0"
+                    }
                   >
                     {gameOver ? "💀" : gameWon ? "😎" : "🙂"}
                   </Button>
                 </div>
                 <div className="flex flex-col items-end w-[80px]">
-                  <span className="font-[ChicagoKare] text-lg leading-none mt-1">
+                  <span
+                    className={`font-[ChicagoKare] text-lg leading-none ${
+                      isMacTheme ? "mt-0 mb-1" : "mt-1"
+                    }`}
+                  >
                     {MINES_COUNT}
                   </span>
-                  <span className="font-[Geneva-9] text-[16px] mt-[-6px]">
+                  <span
+                    className={`font-[Geneva-9] ${
+                      isMacTheme ? "text-xs" : "text-[16px]"
+                    } mt-[-6px]`}
+                  >
                     Total
                   </span>
                 </div>
@@ -482,9 +560,9 @@ export function MinesweeperAppComponent({
             appMetadata || {
               name: "Minesweeper",
               version: "1.0.0",
-              creator: { name: "Ryo", url: "https://github.com/ryokun6" },
+              creator: { name: "Ryo Lu", url: "https://ryo.lu" },
               github: "https://github.com/ryokun6/ryos",
-              icon: "/icons/minesweeper.png",
+              icon: "/icons/default/minesweeper.png",
             }
           }
         />

@@ -10,7 +10,11 @@ import { AboutDialog } from "@/components/dialogs/AboutDialog";
 import { InputDialog } from "@/components/dialogs/InputDialog";
 import { helpItems, appMetadata } from "..";
 // Using store for all Synth settings
-import { useSynthStore, SynthPreset, NoteLabelType } from "@/stores/useSynthStore";
+import {
+  useSynthStore,
+  SynthPreset,
+  NoteLabelType,
+} from "@/stores/useSynthStore";
 import { Button } from "@/components/ui/button";
 import { useSound, Sounds } from "@/hooks/useSound";
 import {
@@ -23,6 +27,7 @@ import {
 import { Dial } from "@/components/ui/dial";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { Waveform3D } from "./Waveform3D";
+import { useThemeStore } from "@/stores/useThemeStore";
 
 // Define oscillator type
 type OscillatorType = "sine" | "square" | "triangle" | "sawtooth";
@@ -62,61 +67,36 @@ const StatusDisplay: React.FC<{ message: string | null }> = ({ message }) => {
   );
 };
 
-// Piano key component
+// Piano key component (uses Pointer Events for unified mouse/touch handling)
 const PianoKey: React.FC<{
   note: string;
   isBlack?: boolean;
   isPressed?: boolean;
-  onPress: (note: string) => void;
-  onRelease: (note: string) => void;
+  onPointerDownKey: (note: string, e: React.PointerEvent<HTMLButtonElement>) => void;
+  onPointerEnterKey: (note: string, e: React.PointerEvent<HTMLButtonElement>) => void;
+  onPointerUpKey: (note: string, e: React.PointerEvent<HTMLButtonElement>) => void;
   labelType: NoteLabelType;
   keyMap: Record<string, string>;
-  octaveOffset: number;
+  isSystem7Theme?: boolean;
 }> = ({
   note,
   isBlack = false,
   isPressed = false,
-  onPress,
-  onRelease,
+  onPointerDownKey,
+  onPointerEnterKey,
+  onPointerUpKey,
   labelType,
   keyMap,
-  octaveOffset,
+  isSystem7Theme = false,
 }) => {
-  const handleMouseDown = () => {
-    onPress(note);
-  };
-
-  const handleMouseUp = () => {
-    onRelease(note);
-  };
-
-  const handleMouseEnter = (e: React.MouseEvent) => {
-    if (e.buttons === 1) {
-      onPress(note);
-    }
-  };
-
-  const handleMouseLeave = (e: React.MouseEvent) => {
-    if (e.buttons === 1) {
-      onRelease(note);
-    }
-  };
-
   // Get the appropriate label based on labelType
   const getKeyLabel = () => {
     if (labelType === "off") return "";
     if (labelType === "key") {
-      // Find the keyboard key for this note
       const keyboardKey = Object.entries(keyMap).find(
         ([, noteValue]) => noteValue === note
       )?.[0];
       return keyboardKey ? keyboardKey.toUpperCase() : "";
-    }
-    // Include the octave number in the note label, adjusted for octaveOffset
-    if (octaveOffset !== 0) {
-      // Apply octave shift to display the actual note being played
-      const shiftedNote = shiftNoteByOctave(note, octaveOffset);
-      return shiftedNote;
     }
     return note;
   };
@@ -128,7 +108,8 @@ const PianoKey: React.FC<{
       type="button"
       data-note={note}
       className={cn(
-        "relative touch-none select-none outline-none transition-colors duration-100",
+        "piano-key relative touch-none select-none outline-none transition-colors duration-100",
+        isSystem7Theme && "system7-square",
         isBlack
           ? cn(
               "absolute top-0 left-[65%] w-[74%] h-[70%] rounded-b-md z-10",
@@ -139,10 +120,10 @@ const PianoKey: React.FC<{
               isPressed ? "bg-[#ff33ff]" : "bg-white hover:bg-[#f5f5f5]"
             )
       )}
-      onMouseDown={handleMouseDown}
-      onMouseUp={handleMouseUp}
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
+      onPointerDown={(e) => onPointerDownKey(note, e)}
+      onPointerEnter={(e) => onPointerEnterKey(note, e)}
+      onPointerUp={(e) => onPointerUpKey(note, e)}
+      onContextMenu={(e) => e.preventDefault()}
     >
       {label && (
         <span
@@ -178,6 +159,10 @@ export function SynthAppComponent({
   const chorusRef = useRef<Tone.Chorus | null>(null);
   const phaserRef = useRef<Tone.Phaser | null>(null);
   const bitcrusherRef = useRef<Tone.BitCrusher | null>(null);
+  // Track the exact shifted note triggered for each base note to ensure proper release
+  const activeShiftedNotesRef = useRef<Record<string, string>>({});
+  // Always read the latest octave offset inside keyboard handlers
+  const octaveOffsetRef = useRef(0);
 
   // UI state
   const [isHelpOpen, setIsHelpOpen] = useState(false);
@@ -188,6 +173,9 @@ export function SynthAppComponent({
   const [statusMessage, setStatusMessage] = useState("");
   const [isControlsVisible, setIsControlsVisible] = useState(false);
   const [octaveOffset, setOctaveOffset] = useState(0);
+  useEffect(() => {
+    octaveOffsetRef.current = octaveOffset;
+  }, [octaveOffset]);
 
   // Ref to keep the latest foreground state for global event handlers
   const isForegroundRef = useRef(isForeground);
@@ -200,14 +188,12 @@ export function SynthAppComponent({
   // Presets and currentPreset are now loaded from persisted Zustand store
 
   const [pressedNotes, setPressedNotes] = useState<Record<string, boolean>>({});
-  const [activeTouches, setActiveTouches] = useState<Record<string, string>>(
-    {}
-  );
-  // Keep a ref in sync with `activeTouches` so external event listeners always have current data
-  const activeTouchesRef = useRef<Record<string, string>>({});
+  // Active pointerId -> note mapping for unified mouse/touch handling
+  const [activePointers, setActivePointers] = useState<Record<number, string>>({});
+  const activePointersRef = useRef<Record<number, string>>({});
   useEffect(() => {
-    activeTouchesRef.current = activeTouches;
-  }, [activeTouches]);
+    activePointersRef.current = activePointers;
+  }, [activePointers]);
   // Use UI sound for interface feedback
   const { play } = useSound(Sounds.CLICK);
 
@@ -307,7 +293,14 @@ export function SynthAppComponent({
   // Determine default label type based on screen size
   const isMobile = useMediaQuery("(max-width: 768px)");
   // Use labelType from persisted store
-  const { labelType, setLabelType, presets, setPresets, currentPreset, setCurrentPreset } = useSynthStore();
+  const {
+    labelType,
+    setLabelType,
+    presets,
+    setPresets,
+    currentPreset,
+    setCurrentPreset,
+  } = useSynthStore();
 
   // Update label type when screen size changes - now using store
   useEffect(() => {
@@ -494,29 +487,49 @@ export function SynthAppComponent({
   };
 
   // Note press/release handlers
-  const pressNote = useCallback(
-    (note: string) => {
-      if (!synthRef.current) return;
+  const pressNote = useCallback((note: string) => {
+    if (!synthRef.current) return;
 
-      const shiftedNote = shiftNoteByOctave(note, octaveOffset);
-      const now = Tone.context.currentTime; // schedule without extra latency
-      synthRef.current.triggerAttack(shiftedNote, now);
-      setPressedNotes((prev) => ({ ...prev, [note]: true }));
-    },
-    [octaveOffset]
-  );
+    const shiftedNote = shiftNoteByOctave(note, octaveOffsetRef.current);
+    activeShiftedNotesRef.current[note] = shiftedNote;
+    const now = Tone.context.currentTime; // schedule without extra latency
+    synthRef.current.triggerAttack(shiftedNote, now);
+    setPressedNotes((prev) => ({ ...prev, [note]: true }));
+  }, []);
 
-  const releaseNote = useCallback(
-    (note: string) => {
-      if (!synthRef.current) return;
+  const releaseNote = useCallback((note: string) => {
+    if (!synthRef.current) return;
 
-      const shiftedNote = shiftNoteByOctave(note, octaveOffset);
-      const now = Tone.context.currentTime;
-      synthRef.current.triggerRelease(shiftedNote, now);
-      setPressedNotes((prev) => ({ ...prev, [note]: false }));
-    },
-    [octaveOffset]
-  );
+    const shiftedNote =
+      activeShiftedNotesRef.current[note] ??
+      shiftNoteByOctave(note, octaveOffsetRef.current);
+    const now = Tone.context.currentTime;
+    synthRef.current.triggerRelease(shiftedNote, now);
+    delete activeShiftedNotesRef.current[note];
+    setPressedNotes((prev) => ({ ...prev, [note]: false }));
+  }, []);
+
+  // Release all currently active notes regardless of current octave or sources
+  const releaseAllNotes = useCallback(() => {
+    if (!synthRef.current) {
+      activeShiftedNotesRef.current = {};
+      setPressedNotes({});
+      setActivePointers({});
+      return;
+    }
+
+    const now = Tone.context.currentTime;
+    const keys = Object.keys(activeShiftedNotesRef.current);
+    for (const baseNote of keys) {
+      const shifted = activeShiftedNotesRef.current[baseNote];
+      if (shifted) {
+        synthRef.current.triggerRelease(shifted, now);
+      }
+    }
+    activeShiftedNotesRef.current = {};
+    setPressedNotes({});
+    setActivePointers({});
+  }, []);
 
   // Status message display
   const showStatus = (message: string) => {
@@ -572,7 +585,9 @@ export function SynthAppComponent({
   const resetSynth = () => {
     // Reset the store to defaults
     useSynthStore.getState().reset();
-    updateSynthParams(currentPreset);
+    const newPreset = useSynthStore.getState().currentPreset;
+    // Apply the freshly reset preset immediately
+    updateSynthParams(newPreset);
 
     // Store updates handled automatically by Zustand
 
@@ -721,11 +736,7 @@ export function SynthAppComponent({
   useEffect(() => {
     const handleVisibilityChange = () => {
       if (document.hidden) {
-        // Release all active notes when the app goes to background
-        Object.entries(activeTouchesRef.current).forEach(([, note]) => {
-          releaseNote(note);
-        });
-        setActiveTouches({});
+        releaseAllNotes();
       }
     };
 
@@ -733,7 +744,45 @@ export function SynthAppComponent({
     return () => {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [activeTouchesRef, releaseNote]);
+  }, [releaseAllNotes]);
+
+  // Release all notes when the app loses foreground
+  useEffect(() => {
+    if (!isWindowOpen) return;
+    if (!isForeground) {
+      releaseAllNotes();
+    }
+  }, [isForeground, isWindowOpen, releaseAllNotes]);
+
+  // Release notes when dialogs/controls open to avoid ignored keyup/touchend
+  useEffect(() => {
+    if (!isWindowOpen) return;
+    if (isControlsVisible || isHelpOpen || isAboutOpen || isPresetDialogOpen) {
+      releaseAllNotes();
+    }
+  }, [
+    isControlsVisible,
+    isHelpOpen,
+    isAboutOpen,
+    isPresetDialogOpen,
+    isWindowOpen,
+    releaseAllNotes,
+  ]);
+
+  // Release notes on window blur (e.g., switching apps without hiding the page)
+  useEffect(() => {
+    if (!isWindowOpen) return;
+    const onBlur = () => releaseAllNotes();
+    window.addEventListener("blur", onBlur);
+    return () => window.removeEventListener("blur", onBlur);
+  }, [isWindowOpen, releaseAllNotes]);
+
+  // Ensure we also release when window is closed
+  useEffect(() => {
+    if (!isWindowOpen) {
+      releaseAllNotes();
+    }
+  }, [isWindowOpen, releaseAllNotes]);
 
   // Ensure Tone.js context is in low-latency mode once when the component mounts
   useEffect(() => {
@@ -742,96 +791,94 @@ export function SynthAppComponent({
     // that notes are triggered immediately when requested.
     try {
       // In some environments Tone.context might not be ready yet, so we wrap in try/catch
-        if (Tone && Tone.context) {
-          // Tone's type defs don't expose lookAhead as writable
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          (Tone.context as any).lookAhead = 0;
+      if (Tone && Tone.context) {
+        // Tone's type defs don't expose lookAhead as writable
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (Tone.context as any).lookAhead = 0;
       }
     } catch {
       // Ignore if Tone isn't available – worst case we keep the default value.
     }
   }, []);
 
-  // Ensure all touches are released even if they end outside the keyboard area
+  // Ensure all pointers are released even if they end outside a key
   useEffect(() => {
     if (!isWindowOpen) return;
-
-    const handleGlobalTouchEnd = (e: TouchEvent) => {
-      const endedTouches = Array.from(e.changedTouches);
-
-      setActiveTouches((prev) => {
-        let newTouches = { ...prev };
-
-        endedTouches.forEach((touch) => {
-          const note = newTouches[touch.identifier];
-          if (note) {
-            releaseNote(note);
-            delete newTouches[touch.identifier];
-          }
+    const handlePointerEnd = (e: PointerEvent) => {
+      const pointerId = e.pointerId;
+      const note = activePointersRef.current[pointerId];
+      if (note) {
+        releaseNote(note);
+        setActivePointers((prev) => {
+          const copy = { ...prev };
+          delete copy[pointerId];
+          return copy;
         });
-
-        // If there are no remaining touches on the screen, ensure all notes are released
-        if (e.touches.length === 0) {
-          Object.values(newTouches).forEach((note) => releaseNote(note));
-          newTouches = {};
-        }
-
-        return newTouches;
-      });
+      }
     };
-
-    // Use non-passive listener so we can call preventDefault if desired (matching component handlers)
-    document.addEventListener("touchend", handleGlobalTouchEnd, {
-      passive: false,
-    });
-    document.addEventListener("touchcancel", handleGlobalTouchEnd, {
-      passive: false,
-    });
-
+    window.addEventListener("pointerup", handlePointerEnd);
+    window.addEventListener("pointercancel", handlePointerEnd);
     return () => {
-      document.removeEventListener("touchend", handleGlobalTouchEnd);
-      document.removeEventListener("touchcancel", handleGlobalTouchEnd);
+      window.removeEventListener("pointerup", handlePointerEnd);
+      window.removeEventListener("pointercancel", handlePointerEnd);
     };
   }, [isWindowOpen, releaseNote]);
 
+  const currentTheme = useThemeStore((state) => state.current);
+  const isXpTheme = currentTheme === "xp" || currentTheme === "win98";
+  const isSystem7Theme = currentTheme === "system7";
+  const isClassicTheme = currentTheme === "macosx" || isXpTheme;
+  const isMacOSTheme = currentTheme === "macosx";
+
+  const menuBar = (
+    <SynthMenuBar
+      onAddPreset={addPreset}
+      onShowHelp={() => setIsHelpOpen(true)}
+      onShowAbout={() => setIsAboutOpen(true)}
+      onReset={resetSynth}
+      onClose={onClose}
+      presets={presets}
+      currentPresetId={currentPreset.id}
+      onLoadPresetById={(id) => {
+        const preset = presets.find((p) => p.id === id);
+        if (preset) loadPreset(preset);
+      }}
+      labelType={labelType}
+      onLabelTypeChange={setLabelType}
+    />
+  );
+
+  if (!isWindowOpen) return null;
+
   return (
     <>
-      <SynthMenuBar
-        onAddPreset={addPreset}
-        onShowHelp={() => setIsHelpOpen(true)}
-        onShowAbout={() => setIsAboutOpen(true)}
-        onReset={resetSynth}
-        onClose={onClose}
-        presets={presets}
-        currentPresetId={currentPreset.id}
-        onLoadPresetById={(id) => {
-          const preset = presets.find((p) => p.id === id);
-          if (preset) loadPreset(preset);
-        }}
-        labelType={labelType}
-        onLabelTypeChange={setLabelType}
-      />
-
+      {!isXpTheme && isForeground && menuBar}
       <WindowFrame
         title="Synth"
-        appId="synth"
         onClose={onClose}
         isForeground={isForeground}
+        appId="synth"
         skipInitialSound={skipInitialSound}
         instanceId={instanceId}
         onNavigateNext={onNavigateNext}
         onNavigatePrevious={onNavigatePrevious}
+        menuBar={isXpTheme ? menuBar : undefined}
       >
         <div
           ref={appContainerRef}
-          className="flex flex-col h-full w-full bg-[#1a1a1a] text-white overflow-hidden select-none"
+          className="flex flex-col h-full w-full bg-[#1a1a1a] text-white overflow-hidden select-none synth-force-font"
         >
           {/* Main content area */}
           <div className="flex flex-col flex-1 min-h-0 w-full overflow-hidden">
             {/* Presets section */}
-            <div className="p-4 py-4 pb-3 bg-[#2a2a2a] w-full border-b border-[#3a3a3a] z-[50] relative">
+            <div
+              className={cn(
+                "p-4 py-4 pb-3 bg-[#2a2a2a] w-full border-b border-[#3a3a3a] z-[50] relative",
+                "os-toolbar-texture"
+              )}
+            >
               <div className="flex justify-between items-center">
-                <div className="flex gap-0 overflow-x-auto">
+                <div className="flex gap-0">
                   {/* Mobile preset selector */}
                   <div className="md:hidden w-48">
                     <Select
@@ -841,15 +888,31 @@ export function SynthAppComponent({
                         if (preset) loadPreset(preset);
                       }}
                     >
-                      <SelectTrigger className="w-full bg-black border-[#3a3a3a] text-white font-geneva-12 text-[12px] p-2">
+                      <SelectTrigger
+                        className={cn(
+                          "w-full h-[22px] font-geneva-12 text-[12px] p-2",
+                          isClassicTheme && "text-black bg-transparent",
+                          !isClassicTheme &&
+                            "bg-black border-[#3a3a3a] text-white"
+                        )}
+                      >
                         <SelectValue placeholder="Select Preset" />
                       </SelectTrigger>
-                      <SelectContent className="bg-black border-[#3a3a3a] text-white">
+                      <SelectContent
+                        className={cn(
+                          isClassicTheme && "text-black",
+                          !isClassicTheme &&
+                            "bg-black border-[#3a3a3a] text-white"
+                        )}
+                      >
                         {presets.map((preset) => (
                           <SelectItem
                             key={preset.id}
                             value={preset.id}
-                            className="font-geneva-12 text-[12px] select-none"
+                            className={cn(
+                              "font-geneva-12 text-[12px] select-none",
+                              isClassicTheme && "text-black"
+                            )}
                           >
                             {preset.name}
                           </SelectItem>
@@ -859,17 +922,20 @@ export function SynthAppComponent({
                   </div>
 
                   {/* Desktop preset buttons */}
-                  <div className="hidden md:flex gap-0 overflow-x-auto">
+                  <div className={cn("hidden md:flex gap-0", isMacOSTheme && "aqua-select-group")}>
                     {presets.length > 0 ? (
                       presets.map((preset) => (
                         <Button
                           key={preset.id}
-                          variant="player"
+                          variant={isMacOSTheme ? "aqua_select" : isSystem7Theme ? "player" : "default"}
                           data-state={
                             currentPreset.id === preset.id ? "on" : "off"
                           }
                           onClick={() => loadPreset(preset)}
-                          className="h-[22px] px-2 whitespace-nowrap uppercase select-none"
+                          className={cn(
+                            "h-[22px] px-2 whitespace-nowrap uppercase select-none",
+                            isXpTheme && "text-black"
+                          )}
                         >
                           {preset.name}
                         </Button>
@@ -881,29 +947,53 @@ export function SynthAppComponent({
                     )}
                   </div>
                 </div>
-                <div className="flex gap-0">
+                <div className={cn("flex gap-0", isMacOSTheme && "aqua-select-group")}>
                   <Button
-                    variant="player"
+                    variant={isMacOSTheme ? "aqua_select" : isSystem7Theme ? "player" : "default"}
                     onClick={() =>
-                      setOctaveOffset((prev) => Math.max(-2, prev - 1))
+                      setOctaveOffset((prev) => {
+                        const next = Math.max(-2, prev - 1);
+                        showStatus(`Octave ${next}`);
+                        return next;
+                      })
                     }
-                    className="h-[22px] px-2 select-none"
+                    className={cn(
+                      isSystem7Theme ? "h-[22px] px-2" : isMacOSTheme ? "aqua-compact" : "h-[22px] px-2",
+                      isXpTheme && "text-black",
+                      "select-none"
+                    )}
                   >
                     &lt;
                   </Button>
                   <Button
-                    variant="player"
+                    variant={isMacOSTheme ? "aqua_select" : isSystem7Theme ? "player" : "default"}
                     onClick={() =>
-                      setOctaveOffset((prev) => Math.min(2, prev + 1))
+                      setOctaveOffset((prev) => {
+                        const next = Math.min(2, prev + 1);
+                        showStatus(`Octave ${next}`);
+                        return next;
+                      })
                     }
-                    className="h-[22px] px-2 select-none"
+                    className={cn(
+                      isSystem7Theme ? "h-[22px] px-2" : isMacOSTheme ? "aqua-compact" : "h-[22px] px-2",
+                      isXpTheme && "text-black",
+                      "select-none"
+                    )}
                   >
                     &gt;
                   </Button>
                   <Button
-                    variant="player"
+                    variant={isMacOSTheme ? "aqua_select" : isSystem7Theme ? "player" : "default"}
                     onClick={() => setIsControlsVisible(!isControlsVisible)}
-                    className="h-[22px] px-2 select-none"
+                    className={cn(
+                      isSystem7Theme
+                        ? "h-[22px] px-2"
+                        : isMacOSTheme
+                        ? "aqua-compact font-geneva-12 !text-[11px]"
+                        : "h-[22px] px-2",
+                      isXpTheme && "text-black",
+                      "select-none"
+                    )}
                   >
                     CONTROLS
                   </Button>
@@ -934,9 +1024,12 @@ export function SynthAppComponent({
                             Oscillator
                           </h3>
                           <Button
-                            variant="player"
+                            variant={isMacOSTheme ? "aqua_select" : isSystem7Theme ? "player" : "default"}
                             onClick={addPreset}
-                            className="h-[22px] px-2 text-[9px] select-none"
+                            className={cn(
+                              "h-[22px] px-2 text-[9px] select-none",
+                              isXpTheme && "text-black"
+                            )}
                           >
                             ADD PRESET
                           </Button>
@@ -947,31 +1040,56 @@ export function SynthAppComponent({
                             handleOscillatorChange(value)
                           }
                         >
-                          <SelectTrigger className="w-full bg-black border-[#3a3a3a] text-white font-geneva-12 text-[12px] p-2">
+                          <SelectTrigger
+                            className={cn(
+                              "w-full font-geneva-12 text-[12px] p-2",
+                              isClassicTheme && "text-black",
+                              !isClassicTheme &&
+                                "bg-black border-[#3a3a3a] text-white"
+                            )}
+                          >
                             <SelectValue placeholder="Waveform" />
                           </SelectTrigger>
-                          <SelectContent className="bg-black border-[#3a3a3a] text-white">
+                          <SelectContent
+                            className={cn(
+                              isClassicTheme && "text-black",
+                              !isClassicTheme &&
+                                "bg-black border-[#3a3a3a] text-white"
+                            )}
+                          >
                             <SelectItem
                               value="sine"
-                              className="font-geneva-12 text-[12px]"
+                              className={cn(
+                                "font-geneva-12 text-[12px]",
+                                isClassicTheme && "text-black"
+                              )}
                             >
                               Sine
                             </SelectItem>
                             <SelectItem
                               value="square"
-                              className="font-geneva-12 text-[12px]"
+                              className={cn(
+                                "font-geneva-12 text-[12px]",
+                                isClassicTheme && "text-black"
+                              )}
                             >
                               Square
                             </SelectItem>
                             <SelectItem
                               value="triangle"
-                              className="font-geneva-12 text-[12px]"
+                              className={cn(
+                                "font-geneva-12 text-[12px]",
+                                isClassicTheme && "text-black"
+                              )}
                             >
                               Triangle
                             </SelectItem>
                             <SelectItem
                               value="sawtooth"
-                              className="font-geneva-12 text-[12px]"
+                              className={cn(
+                                "font-geneva-12 text-[12px]",
+                                isClassicTheme && "text-black"
+                              )}
                             >
                               Sawtooth
                             </SelectItem>
@@ -1355,124 +1473,8 @@ export function SynthAppComponent({
 
             {/* Keyboard - fixed at bottom */}
             <div className="flex-grow flex flex-col justify-end min-h-[160px] bg-black p-4 w-full">
-              <div
-                className="relative h-full w-full"
-                onTouchStart={(e) => {
-                  e.preventDefault(); // Prevent scrolling while playing
-                  // Handle all touches
-                  Array.from(e.touches).forEach((touch) => {
-                    const elementUnderTouch = document.elementFromPoint(
-                      touch.clientX,
-                      touch.clientY
-                    ) as HTMLElement;
-
-                    const keyElement =
-                      elementUnderTouch?.closest("button[data-note]");
-                    if (!keyElement) return;
-
-                    const noteAttr = keyElement.getAttribute("data-note");
-                    if (noteAttr) {
-                      // Only add to activeTouches if note isn't already playing
-                      if (!activeTouches[touch.identifier]) {
-                        setActiveTouches((prev) => ({
-                          ...prev,
-                          [touch.identifier]: noteAttr,
-                        }));
-                        pressNote(noteAttr);
-                      }
-                    }
-                  });
-                }}
-                onTouchMove={(e) => {
-                  e.preventDefault(); // Prevent scrolling while playing
-                  // Handle all touches
-                  Array.from(e.touches).forEach((touch) => {
-                    const elementUnderTouch = document.elementFromPoint(
-                      touch.clientX,
-                      touch.clientY
-                    ) as HTMLElement;
-
-                    const keyElement =
-                      elementUnderTouch?.closest("button[data-note]");
-                    const currentNote = activeTouches[touch.identifier];
-
-                    if (keyElement) {
-                      const noteAttr = keyElement.getAttribute("data-note");
-                      if (noteAttr && noteAttr !== currentNote) {
-                        // Release the previous note if it's different
-                        if (currentNote) {
-                          releaseNote(currentNote);
-                        }
-                        // Store and play the new note
-                        setActiveTouches((prev) => ({
-                          ...prev,
-                          [touch.identifier]: noteAttr,
-                        }));
-                        pressNote(noteAttr);
-                      }
-                    } else {
-                      // If we're not over a key, release the current note
-                      if (currentNote) {
-                        releaseNote(currentNote);
-                        setActiveTouches((prev) => {
-                          const newTouches = { ...prev };
-                          delete newTouches[touch.identifier];
-                          return newTouches;
-                        });
-                      }
-                    }
-                  });
-                }}
-                onTouchEnd={(e) => {
-                  e.preventDefault(); // Prevent scrolling while playing
-                  // Release notes for ended touches
-                  const endedTouches = Array.from(e.changedTouches);
-                  endedTouches.forEach((touch) => {
-                    const note = activeTouches[touch.identifier];
-                    if (note) {
-                      releaseNote(note);
-                      setActiveTouches((prev) => {
-                        const newTouches = { ...prev };
-                        delete newTouches[touch.identifier];
-                        return newTouches;
-                      });
-                    }
-                  });
-
-                  // Safety check: ensure all touch identifiers in changedTouches are removed
-                  if (e.touches.length === 0) {
-                    // If no touches remain on the screen, release ALL active touches
-                    Object.entries(activeTouches).forEach(([, note]) => {
-                      releaseNote(note);
-                    });
-                    setActiveTouches({});
-                  }
-                }}
-                onTouchCancel={(e) => {
-                  e.preventDefault(); // Prevent scrolling while playing
-                  // Release notes for cancelled touches
-                  const cancelledTouches = Array.from(e.changedTouches);
-                  cancelledTouches.forEach((touch) => {
-                    const note = activeTouches[touch.identifier];
-                    if (note) {
-                      releaseNote(note);
-                      setActiveTouches((prev) => {
-                        const newTouches = { ...prev };
-                        delete newTouches[touch.identifier];
-                        return newTouches;
-                      });
-                    }
-                  });
-
-                  // Safety check: if this was the last touch, clear all active touches
-                  if (e.touches.length === 0) {
-                    Object.entries(activeTouches).forEach(([, note]) => {
-                      releaseNote(note);
-                    });
-                    setActiveTouches({});
-                  }
-                }}
-              >
+              <div className="relative h-full w-full">
+                {/* Keyboard */}
                 {/* White keys container */}
                 <div className="absolute inset-0 h-full flex w-full">
                   {whiteKeys.map((note) => (
@@ -1480,11 +1482,45 @@ export function SynthAppComponent({
                       <PianoKey
                         note={note}
                         isPressed={pressedNotes[note]}
-                        onPress={pressNote}
-                        onRelease={releaseNote}
+                        onPointerDownKey={(n, e) => {
+                          e.preventDefault();
+                          const existing = activePointersRef.current[e.pointerId];
+                          if (existing && existing !== n) {
+                            releaseNote(existing);
+                          }
+                          pressNote(n);
+                          setActivePointers((prev) => ({ ...prev, [e.pointerId]: n }));
+                        }}
+                        onPointerEnterKey={(n, e) => {
+                          const isMousePrimaryDown = (e.pointerType === 'mouse') && ((e.buttons & 1) === 1);
+                          const isTouchActive = e.pointerType === 'touch' && activePointersRef.current[e.pointerId] !== undefined;
+                          if (!isMousePrimaryDown && !isTouchActive) return;
+                          const current = activePointersRef.current[e.pointerId];
+                          if (current !== n) {
+                            if (current) {
+                              releaseNote(current);
+                            }
+                            pressNote(n);
+                            setActivePointers((prev) => ({ ...prev, [e.pointerId]: n }));
+                          }
+                        }}
+                        onPointerUpKey={(n, e) => {
+                          const current = activePointersRef.current[e.pointerId];
+                          if (current) {
+                            releaseNote(current);
+                            setActivePointers((prev) => {
+                              const copy = { ...prev } as Record<number, string>;
+                              delete copy[e.pointerId];
+                              return copy;
+                            });
+                          } else {
+                            // fallback
+                            releaseNote(n);
+                          }
+                        }}
                         labelType={labelType}
                         keyMap={keyToNoteMap}
-                        octaveOffset={octaveOffset}
+                        isSystem7Theme={isSystem7Theme}
                       />
                     </div>
                   ))}
@@ -1514,11 +1550,44 @@ export function SynthAppComponent({
                               note={note}
                               isBlack
                               isPressed={pressedNotes[note]}
-                              onPress={pressNote}
-                              onRelease={releaseNote}
+                              onPointerDownKey={(n, e) => {
+                                e.preventDefault();
+                                const existing = activePointersRef.current[e.pointerId];
+                                if (existing && existing !== n) {
+                                  releaseNote(existing);
+                                }
+                                pressNote(n);
+                                setActivePointers((prev) => ({ ...prev, [e.pointerId]: n }));
+                              }}
+                              onPointerEnterKey={(n, e) => {
+                                const isMousePrimaryDown = (e.pointerType === 'mouse') && ((e.buttons & 1) === 1);
+                                const isTouchActive = e.pointerType === 'touch' && activePointersRef.current[e.pointerId] !== undefined;
+                                if (!isMousePrimaryDown && !isTouchActive) return;
+                                const current = activePointersRef.current[e.pointerId];
+                                if (current !== n) {
+                                  if (current) {
+                                    releaseNote(current);
+                                  }
+                                  pressNote(n);
+                                  setActivePointers((prev) => ({ ...prev, [e.pointerId]: n }));
+                                }
+                              }}
+                              onPointerUpKey={(n, e) => {
+                                const current = activePointersRef.current[e.pointerId];
+                                if (current) {
+                                  releaseNote(current);
+                                  setActivePointers((prev) => {
+                                    const copy = { ...prev } as Record<number, string>;
+                                    delete copy[e.pointerId];
+                                    return copy;
+                                  });
+                                } else {
+                                  releaseNote(n);
+                                }
+                              }}
                               labelType={labelType}
                               keyMap={keyToNoteMap}
-                              octaveOffset={octaveOffset}
+                              isSystem7Theme={isSystem7Theme}
                             />
                           </div>
                         )}

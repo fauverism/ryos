@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { AnyApp, AppState } from "./types";
 import { AppContext } from "@/contexts/AppContext";
 import { MenuBar } from "@/components/layout/MenuBar";
+import { useThemeStore } from "@/stores/useThemeStore";
 import { Desktop } from "@/components/layout/Desktop";
 import { AppId, getAppComponent, appRegistry } from "@/config/appRegistry";
 import { useAppStoreShallow } from "@/stores/helpers";
@@ -13,26 +14,27 @@ interface AppManagerProps {
 }
 
 const BASE_Z_INDEX = 1;
-const FOREGROUND_Z_INDEX_OFFSET = 1;
 
 export function AppManager({ apps }: AppManagerProps) {
   // Instance-based state
   const {
     instances,
-    instanceWindowOrder,
+    instanceOrder,
     launchApp,
     closeAppInstance,
     bringInstanceToForeground,
     navigateToNextInstance,
     navigateToPreviousInstance,
+    getForegroundInstance,
   } = useAppStoreShallow((state) => ({
     instances: state.instances,
-    instanceWindowOrder: state.instanceWindowOrder,
+    instanceOrder: state.instanceOrder,
     launchApp: state.launchApp,
     closeAppInstance: state.closeAppInstance,
     bringInstanceToForeground: state.bringInstanceToForeground,
     navigateToNextInstance: state.navigateToNextInstance,
     navigateToPreviousInstance: state.navigateToPreviousInstance,
+    getForegroundInstance: state.getForegroundInstance,
   }));
 
   const [isInitialMount, setIsInitialMount] = useState(true);
@@ -44,50 +46,41 @@ export function AppManager({ apps }: AppManagerProps) {
   // if ANY instance is open, and `isForeground` should reflect the foreground
   // instance. We also prefer the foreground instance for position/size data.
 
-  const legacyAppStates = Object.values(instances).reduce(
-    (acc, instance) => {
-      const existing = acc[instance.appId];
+  const legacyAppStates = Object.values(instances).reduce((acc, instance) => {
+    const existing = acc[instance.appId];
 
-      // Determine whether this instance should be the source of foreground /
-      // positional data. We always keep foreground instance data if available.
-      const shouldReplace =
-        !existing || // first encounter
-        (instance.isForeground && !existing.isForeground); // take foreground
+    // Determine whether this instance should be the source of foreground /
+    // positional data. We always keep foreground instance data if available.
+    const shouldReplace =
+      !existing || // first encounter
+      (instance.isForeground && !existing.isForeground); // take foreground
 
-      acc[instance.appId] = {
-        // isOpen is true if any instance is open
-        isOpen: (existing?.isOpen ?? false) || instance.isOpen,
-        // isForeground true if this particular instance is foreground, or an
-        // earlier one already marked foreground
-        isForeground:
-          (existing?.isForeground ?? false) || instance.isForeground,
-        // For position / size / initialData, prefer the chosen instance
-        position: shouldReplace ? instance.position : existing?.position,
-        size: shouldReplace ? instance.size : existing?.size,
-        initialData: shouldReplace
-          ? instance.initialData
-          : existing?.initialData,
-      };
+    acc[instance.appId] = {
+      // isOpen is true if any instance is open
+      isOpen: (existing?.isOpen ?? false) || instance.isOpen,
+      // isForeground true if this particular instance is foreground, or an
+      // earlier one already marked foreground
+      isForeground: (existing?.isForeground ?? false) || instance.isForeground,
+      // For position / size / initialData, prefer the chosen instance
+      position: shouldReplace ? instance.position : existing?.position,
+      size: shouldReplace ? instance.size : existing?.size,
+      initialData: shouldReplace ? instance.initialData : existing?.initialData,
+    };
 
-      return acc;
-    },
-    {} as { [appId: string]: AppState }
-  );
+    return acc;
+  }, {} as { [appId: string]: AppState });
 
   const getZIndexForInstance = (instanceId: string) => {
-    const index = instanceWindowOrder.indexOf(instanceId);
+    const index = instanceOrder.indexOf(instanceId);
     if (index === -1) return BASE_Z_INDEX;
-    return BASE_Z_INDEX + (index + 1) * FOREGROUND_Z_INDEX_OFFSET;
+    return BASE_Z_INDEX + index + 1;
   };
 
-  // Wrapper: translate legacy `appId` calls to the appropriate instanceId and
-  // forward to `bringInstanceToForeground`. We pick the top-most open instance
-  // of the requested app (i.e. the one that appears last in the
-  // `instanceWindowOrder` array).
+  // Wrapper: legacy appId -> instance focus using instanceOrder (end = foreground).
   const bringAppToForeground = (appId: AppId) => {
     // Find the most recently focused/open instance for the given appId.
-    for (let i = instanceWindowOrder.length - 1; i >= 0; i--) {
-      const id = instanceWindowOrder[i];
+    for (let i = instanceOrder.length - 1; i >= 0; i--) {
+      const id = instanceOrder[i];
       const instance = instances[id];
       if (instance && instance.appId === appId && instance.isOpen) {
         bringInstanceToForeground(id);
@@ -275,7 +268,14 @@ export function AppManager({ apps }: AppManagerProps) {
         navigateToPreviousApp: navigateToPreviousInstance,
       }}
     >
-      <MenuBar />
+      {(() => {
+        const currentTheme = useThemeStore.getState().current;
+        const isXpTheme = currentTheme === "xp" || currentTheme === "win98";
+        const hasForeground = Boolean(getForegroundInstance());
+        // XP/Win98: always render global MenuBar (taskbar)
+        // Mac/System7: render placeholder MenuBar only when no app is foreground
+        return isXpTheme || !hasForeground ? <MenuBar /> : null;
+      })()}
       {/* App Instances */}
       {Object.values(instances).map((instance) => {
         if (!instance.isOpen) return null;
@@ -325,7 +325,7 @@ export function AppManager({ apps }: AppManagerProps) {
         toggleApp={(appId, initialData) => {
           launchApp(appId, initialData);
         }}
-        appStates={{ windowOrder: instanceWindowOrder, apps: legacyAppStates }}
+        appStates={{ windowOrder: instanceOrder, apps: legacyAppStates }}
       />
     </AppContext.Provider>
   );

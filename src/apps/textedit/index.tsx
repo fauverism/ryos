@@ -20,8 +20,7 @@ export const helpItems = [
   {
     icon: "💾",
     title: "File Management",
-    description:
-      "Create, open, save, and export files (HTML, MD, TXT) with auto-save",
+    description: "Create, open, save, and export files (HTML, MD, TXT)",
   },
   {
     icon: "🎤",
@@ -43,7 +42,7 @@ export const appMetadata = {
     url: "https://ryo.lu",
   },
   github: "https://github.com/ryokun6/ryos",
-  icon: "/icons/textedit.png",
+  icon: "/icons/default/textedit.png",
 };
 
 export const TextEditApp: BaseApp = {

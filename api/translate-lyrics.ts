@@ -2,6 +2,8 @@ import { google } from "@ai-sdk/google";
 import { generateObject } from "ai";
 import { z } from "zod";
 import { Redis } from "@upstash/redis";
+import * as RateLimit from "./utils/rate-limit";
+import { getEffectiveOrigin, isAllowedOrigin, preflightIfNeeded } from "./utils/cors.js";
 
 export const config = {
   runtime: "edge",
@@ -88,12 +90,53 @@ export default async function handler(req: Request) {
   const requestId = generateRequestId();
   logRequest(req.method, req.url, null, requestId);
 
+  if (req.method === "OPTIONS") {
+    const effectiveOrigin = getEffectiveOrigin(req);
+    const resp = preflightIfNeeded(req, ["POST", "OPTIONS"], effectiveOrigin);
+    if (resp) return resp;
+  }
+
   if (req.method !== "POST") {
     logError(requestId, "Method not allowed", null);
     return new Response("Method not allowed", { status: 405 });
   }
 
   try {
+    const effectiveOrigin = getEffectiveOrigin(req);
+    if (!isAllowedOrigin(effectiveOrigin)) {
+      return new Response("Unauthorized", { status: 403 });
+    }
+
+    // Rate limits: burst 5/min/IP + daily 100/IP
+    try {
+      const ip = RateLimit.getClientIp(req);
+      const BURST_WINDOW = 60;
+      const BURST_LIMIT = 5;
+      const DAILY_WINDOW = 60 * 60 * 24;
+      const DAILY_LIMIT = 100;
+
+      const burstKey = RateLimit.makeKey(["rl", "lyrics", "translate", "burst", "ip", ip]);
+      const dailyKey = RateLimit.makeKey(["rl", "lyrics", "translate", "daily", "ip", ip]);
+
+      const burst = await RateLimit.checkCounterLimit({ key: burstKey, windowSeconds: BURST_WINDOW, limit: BURST_LIMIT });
+      if (!burst.allowed) {
+        return new Response(
+          JSON.stringify({ error: "rate_limit_exceeded", scope: "burst" }),
+          { status: 429, headers: { "Retry-After": String(burst.resetSeconds ?? BURST_WINDOW), "Content-Type": "text/plain; charset=utf-8", "Access-Control-Allow-Origin": effectiveOrigin! } }
+        );
+      }
+
+      const daily = await RateLimit.checkCounterLimit({ key: dailyKey, windowSeconds: DAILY_WINDOW, limit: DAILY_LIMIT });
+      if (!daily.allowed) {
+        return new Response(
+          JSON.stringify({ error: "rate_limit_exceeded", scope: "daily" }),
+          { status: 429, headers: { "Retry-After": String(daily.resetSeconds ?? DAILY_WINDOW), "Content-Type": "text/plain; charset=utf-8", "Access-Control-Allow-Origin": effectiveOrigin! } }
+        );
+      }
+    } catch (e) {
+      logError(requestId, "Rate limit check failed (translate-lyrics)", e);
+    }
+
     const body = (await req.json()) as TranslateLyricsRequest;
     const validation = TranslateLyricsRequestSchema.safeParse(body);
 
@@ -163,7 +206,7 @@ Your task is to translate the "words" for each line into ${targetLanguage}.
 Respond ONLY with a valid JSON object containing a single key "translatedTexts". The value of "translatedTexts" MUST be an array of strings.
 This array should contain only the translated versions of the "words" from the input, in the exact same order as they appeared in the input array.
 If a line is purely instrumental or cannot be translated (e.g., "---"), return its original "words" text.
-Do not include timestamps or any other formatting in your output strings; just the raw translated text for each line.`;
+Do not include timestamps or any other formatting in your output strings; just the raw translated text for each line. Do not use , . ! ? : ; `;
 
     const { object: aiResponse } = await generateObject({
       model: google("gemini-2.5-flash"),
@@ -192,7 +235,7 @@ Do not include timestamps or any other formatting in your output strings; just t
     }
 
     return new Response(lrcResult, {
-      headers: { "Content-Type": "text/plain; charset=utf-8" },
+      headers: { "Content-Type": "text/plain; charset=utf-8", "Access-Control-Allow-Origin": effectiveOrigin! },
     });
   } catch (error: unknown) {
     logError(requestId, "Error translating lyrics", error);
@@ -207,7 +250,7 @@ Do not include timestamps or any other formatting in your output strings; just t
     // Return error as plain text if API is expected to be text/plain
     return new Response(`Error: ${errorMessage}`, {
       status: 500,
-      headers: { "Content-Type": "text/plain; charset=utf-8" },
+      headers: { "Content-Type": "text/plain; charset=utf-8", "Access-Control-Allow-Origin": "*" },
     });
   }
 }

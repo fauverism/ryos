@@ -16,11 +16,15 @@ import {
 import { z } from "zod";
 import { SUPPORTED_AI_MODELS } from "../src/types/aiModels";
 import { appIds } from "../src/config/appIds";
+import type { OsThemeId } from "../src/themes/types";
 import {
   checkAndIncrementAIMessageCount,
   AI_LIMIT_PER_5_HOURS,
 } from "./utils/rate-limit";
 import { Redis } from "@upstash/redis";
+
+// Central list of supported theme IDs for tool validation
+const themeIds = ["system7", "macosx", "xp", "win98"] as const;
 
 // Update SystemState type to match new store structure
 interface SystemState {
@@ -116,6 +120,10 @@ interface SystemState {
     roomId: string;
     recentMessages: string;
     mentionedMessage: string;
+  };
+  /** Current OS theme */
+  theme?: {
+    current: OsThemeId;
   };
 }
 
@@ -379,14 +387,11 @@ async function validateAuthToken(
   }
 
   const normalizedUsername = username.toLowerCase();
-  // 1) First, try the new token->username mapping
-  const directKey = `${AUTH_TOKEN_PREFIX}${authToken}`;
-  const mappedUsername = await redis.get(directKey);
-  if (
-    mappedUsername &&
-    String(mappedUsername).toLowerCase() === normalizedUsername
-  ) {
-    await redis.expire(directKey, USER_TTL_SECONDS);
+  // 1) New multi-token scheme: chat:token:user:{username}:{token}
+  const userScopedKey = `chat:token:user:${normalizedUsername}:${authToken}`;
+  const exists = await redis.exists(userScopedKey);
+  if (exists) {
+    await redis.expire(userScopedKey, USER_TTL_SECONDS);
     return { valid: true };
   }
 
@@ -428,18 +433,14 @@ async function validateAuthToken(
           lastTokenKey,
           JSON.stringify({
             token: authToken,
-            expiredAt: Date.now() + USER_TTL_SECONDS * 1000,
+            expiredAt: Date.now(),
           }),
-          { ex: USER_TTL_SECONDS + TOKEN_GRACE_PERIOD }
+          { ex: TOKEN_GRACE_PERIOD }
         );
 
-        // Store the new token
-        await redis.set(legacyKey, newToken, { ex: USER_TTL_SECONDS });
-
-        // Also store the mapping for multi-token support
-        await redis.set(`${AUTH_TOKEN_PREFIX}${newToken}`, normalizedUsername, {
-          ex: USER_TTL_SECONDS,
-        });
+        // Issue a new token in the new multi-token scheme
+        const newUserScopedKey = `chat:token:user:${normalizedUsername}:${newToken}`;
+        await redis.set(newUserScopedKey, Date.now(), { ex: USER_TTL_SECONDS });
 
         return { valid: true, newToken };
       }
@@ -771,6 +772,17 @@ export default async function handler(req: Request) {
             id: z.enum(appIds).describe("The app id to close"),
           }),
         },
+        switchTheme: {
+          description:
+            "Switch the ryOS UI theme to a specific OS style when the user explicitly requests it.",
+          parameters: z.object({
+            theme: z
+              .enum(themeIds)
+              .describe(
+                'The theme to switch to. One of "system7", "macosx", "xp", "win98".'
+              ),
+          }),
+        },
         textEditSearchReplace: {
           description:
             "Search and replace text in a specific TextEdit document. You MUST always provide 'search', 'replace', and 'instanceId'. Set 'isRegex: true' ONLY if the user explicitly mentions using a regular expression. Use the instanceId from the system state (e.g., '15') to target a specific window.",
@@ -898,6 +910,12 @@ export default async function handler(req: Request) {
                 "The HTML code to render. It should follow the guidelines in CODE_GENERATION_INSTRUCTIONS—omit <head>/<body> tags and include only the body contents."
               ),
           }),
+        },
+        // --- Emoji Aquarium ---
+        aquarium: {
+          description:
+            "Render a playful emoji aquarium inside the chat bubble. Use when the user asks for an aquarium / fish tank / fishes / sam's aquarium.",
+          parameters: z.object({}),
         },
       },
       temperature: 0.7,

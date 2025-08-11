@@ -1,6 +1,8 @@
 // No Next.js types needed – omit unused import to keep file framework‑agnostic.
 
 import { Redis } from "@upstash/redis"; // Use direct import
+import * as RateLimit from "./utils/rate-limit";
+import { getEffectiveOrigin, isAllowedOrigin } from "./utils/cors.js";
 
 export const config = {
   runtime: "edge",
@@ -161,6 +163,10 @@ export default async function handler(req: Request) {
   const year = searchParams.get("year");
   const month = searchParams.get("month");
   const requestId = generateRequestId(); // Generate request ID
+  const effectiveOrigin = getEffectiveOrigin(req);
+  if (!isAllowedOrigin(effectiveOrigin)) {
+    return new Response("Unauthorized", { status: 403 });
+  }
 
   // Generate a fresh, randomized browser header set for this request
   const BROWSER_HEADERS = generateRandomBrowserHeaders();
@@ -186,6 +192,66 @@ export default async function handler(req: Request) {
 
   // Log normalized URL
   logInfo(requestId, `Normalized URL: ${normalizedUrl}`);
+
+  // ---------------------------
+  // Rate limiting (mode-specific)
+  // ---------------------------
+  try {
+    const ip = RateLimit.getClientIp(req);
+    const BURST_WINDOW = 60; // 1 minute
+    const burstKeyBase = ["rl", "iframe", mode, "ip", ip];
+
+    if (mode === "proxy" || mode === "check") {
+      // Global per-IP burst
+      const globalKey = RateLimit.makeKey(burstKeyBase);
+      const global = await RateLimit.checkCounterLimit({
+        key: globalKey,
+        windowSeconds: BURST_WINDOW,
+        limit: 30,
+      });
+      if (!global.allowed) {
+        return new Response(
+          JSON.stringify({ error: "rate_limit_exceeded", scope: "global", mode }),
+          { status: 429, headers: { "Retry-After": String(global.resetSeconds ?? BURST_WINDOW), "Content-Type": "application/json", "Access-Control-Allow-Origin": effectiveOrigin } }
+        );
+      }
+
+      // Per-host anti-scrape if URL present
+      try {
+        const hostname = new URL(urlParam.startsWith("http") ? urlParam : `https://${urlParam}`).hostname.toLowerCase();
+        const hostKey = RateLimit.makeKey(["rl", "iframe", mode, "ip", ip, "host", hostname]);
+        const host = await RateLimit.checkCounterLimit({
+          key: hostKey,
+          windowSeconds: BURST_WINDOW,
+          limit: 10,
+        });
+        if (!host.allowed) {
+          return new Response(
+            JSON.stringify({ error: "rate_limit_exceeded", scope: "host", host: hostname, mode }),
+            { status: 429, headers: { "Retry-After": String(host.resetSeconds ?? BURST_WINDOW), "Content-Type": "application/json", "Access-Control-Allow-Origin": effectiveOrigin } }
+          );
+        }
+      } catch (e) {
+        // Ignore invalid URL parse or missing hostname
+        void e;
+      }
+    } else if (mode === "ai" || mode === "list-cache") {
+      const key = RateLimit.makeKey(burstKeyBase);
+      const res = await RateLimit.checkCounterLimit({
+        key,
+        windowSeconds: BURST_WINDOW,
+        limit: 10,
+      });
+      if (!res.allowed) {
+        return new Response(
+          JSON.stringify({ error: "rate_limit_exceeded", scope: mode }),
+          { status: 429, headers: { "Retry-After": String(res.resetSeconds ?? BURST_WINDOW), "Content-Type": "application/json", "Access-Control-Allow-Origin": effectiveOrigin } }
+        );
+      }
+    }
+  } catch (e) {
+    logError(requestId, "Rate limit check failed (iframe-check)", e);
+  }
 
   // --- AI cache retrieval mode (PRIORITIZE THIS) ---
   if (mode === "ai") {
@@ -423,6 +489,10 @@ export default async function handler(req: Request) {
       }
     );
   }
+
+  // Read theme to drive conditional font override injection
+  const theme = (searchParams.get("theme") || "").toLowerCase();
+  const shouldInjectFontOverrides = theme !== "macosx";
 
   // Determine target URL (Wayback or original)
   let targetUrl = normalizedUrl;
@@ -720,10 +790,10 @@ export default async function handler(req: Request) {
             )}">`
           : "";
 
-        // Add font override styles
-        const fontOverrideStyles = `
+        // Add font override styles (conditionally injected based on theme)
+        const fontOverrideStyles = shouldInjectFontOverrides ? `
 <link rel="stylesheet" href="https://os.ryo.lu/fonts/fonts.css">
-<style>img{image-rendering:pixelated!important}body,div,span,p,h1,h2,h3,h4,h5,h6,button,input,select,textarea,[style*="font-family"],[style*="sans-serif"],[style*="SF Pro Text"],[style*="-apple-system"],[style*="BlinkMacSystemFont"],[style*="Segoe UI"],[style*="Roboto"],[style*="Oxygen"],[style*="Ubuntu"],[style*="Cantarell"],[style*="Fira Sans"],[style*="Droid Sans"],[style*="Helvetica Neue"],[style*="Helvetica"],[style*="Arial"],[style*="Verdana"],[style*="Geneva"],[style*="Inter"],[style*="Hiragino Sans"],[style*="Hiragino Kaku Gothic"],[style*="Yu Gothic"],[style*="Meiryo"],[style*="MS PGothic"],[style*="MS Gothic"],[style*="Microsoft YaHei"],[style*="PingFang"],[style*="Noto Sans"],[style*="Source Han Sans"],[style*="WenQuanYi"]{font-family:"Geneva-12","ArkPixel","SerenityOS-Emoji",sans-serif!important}[style*="serif"],[style*="Georgia"],[style*="Times New Roman"],[style*="Times"],[style*="Palatino"],[style*="Bookman"],[style*="Garamond"],[style*="Cambria"],[style*="Constantia"],[style*="Hiragino Mincho"],[style*="Yu Mincho"],[style*="MS Mincho"],[style*="SimSun"],[style*="NSimSun"],[style*="Source Han Serif"],[style*="Noto Serif CJK"]{font-family:"Mondwest","Yu Mincho","Hiragino Mincho Pro","Songii TC","Georgia","Palatino","SerenityOS-Emoji",serif!important}code,pre,[style*="monospace"],[style*="Courier New"],[style*="Courier"],[style*="Lucida Console"],[style*="Monaco"],[style*="Consolas"],[style*="Inconsolata"],[style*="Source Code Pro"],[style*="Menlo"],[style*="Andale Mono"],[style*="Ubuntu Mono"]{font-family:"Monaco","ArkPixel","SerenityOS-Emoji",monospace!important}*{font-family:"Geneva-12","ArkPixel","SerenityOS-Emoji",sans-serif}</style>`;
+<style>img{image-rendering:pixelated!important}body,div,span,p,h1,h2,h3,h4,h5,h6,button,input,select,textarea,[style*="font-family"],[style*="sans-serif"],[style*="SF Pro Text"],[style*="-apple-system"],[style*="BlinkMacSystemFont"],[style*="Segoe UI"],[style*="Roboto"],[style*="Oxygen"],[style*="Ubuntu"],[style*="Cantarell"],[style*="Fira Sans"],[style*="Droid Sans"],[style*="Helvetica Neue"],[style*="Helvetica"],[style*="Arial"],[style*="Verdana"],[style*="Geneva"],[style*="Inter"],[style*="Hiragino Sans"],[style*="Hiragino Kaku Gothic"],[style*="Yu Gothic"],[style*="Meiryo"],[style*="MS PGothic"],[style*="MS Gothic"],[style*="Microsoft YaHei"],[style*="PingFang"],[style*="Noto Sans"],[style*="Source Han Sans"],[style*="WenQuanYi"]{font-family:"Geneva-12","ArkPixel","SerenityOS-Emoji",sans-serif!important}[style*="serif"],[style*="Georgia"],[style*="Times New Roman"],[style*="Times"],[style*="Palatino"],[style*="Bookman"],[style*="Garamond"],[style*="Cambria"],[style*="Constantia"],[style*="Hiragino Mincho"],[style*="Yu Mincho"],[style*="MS Mincho"],[style*="SimSun"],[style*="NSimSun"],[style*="Source Han Serif"],[style*="Noto Serif CJK"]{font-family:"Mondwest","Yu Mincho","Hiragino Mincho Pro","Songii TC","Georgia","Palatino","SerenityOS-Emoji",serif!important}code,pre,[style*="monospace"],[style*="Courier New"],[style*="Courier"],[style*="Lucida Console"],[style*="Monaco"],[style*="Consolas"],[style*="Inconsolata"],[style*="Source Code Pro"],[style*="Menlo"],[style*="Andale Mono"],[style*="Ubuntu Mono"]{font-family:"Monaco","ArkPixel","SerenityOS-Emoji",monospace!important}*{font-family:"Geneva-12","ArkPixel","SerenityOS-Emoji",sans-serif}</style>` : "";
 
         const clickInterceptorScript = `
 <script>
@@ -853,9 +923,9 @@ export default async function handler(req: Request) {
           }
         }
 
-        return new Response(html, {
+          return new Response(html, {
           status: upstreamRes.status,
-          headers,
+            headers,
         });
       } else {
         logInfo(requestId, "Proxying non-HTML content directly");
@@ -863,7 +933,7 @@ export default async function handler(req: Request) {
         // No title extraction or header needed for non-HTML
         return new Response(upstreamRes.body, {
           status: upstreamRes.status,
-          headers,
+            headers,
         });
       }
     } catch (fetchError) {
@@ -891,7 +961,7 @@ export default async function handler(req: Request) {
           status: 503,
           headers: {
             "Content-Type": "application/json",
-            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Origin": effectiveOrigin,
           },
         }
       );

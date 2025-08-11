@@ -29,12 +29,14 @@ import { motion, AnimatePresence } from "framer-motion";
 import { getPrivateRoomDisplayName } from "@/utils/chat";
 import { LoginDialog } from "@/components/dialogs/LoginDialog";
 import { toast } from "sonner";
+import { useThemeStore } from "@/stores/useThemeStore";
 
 // Define the expected message structure locally, matching ChatMessages internal type
 interface DisplayMessage extends Omit<UIMessage, "role"> {
   username?: string;
   role: UIMessage["role"] | "human";
   createdAt?: Date; // Ensure createdAt is optional Date
+  serverId?: string; // Real server ID for room messages
 }
 
 export function ChatsAppComponent({
@@ -117,6 +119,7 @@ export function ChatsAppComponent({
     rooms,
     currentRoomId,
     currentRoomMessages,
+    currentRoomMessagesLimited,
     isSidebarVisible,
     isAdmin,
     handleRoomSelect,
@@ -305,6 +308,8 @@ export function ChatsAppComponent({
 
   // Determine if the current WindowFrame width is narrower than the Tailwind `md` breakpoint (768px)
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const chatRootRef = useRef<HTMLDivElement | null>(null);
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const [isFrameNarrow, setIsFrameNarrow] = useState(false);
 
   useEffect(() => {
@@ -327,6 +332,64 @@ export function ChatsAppComponent({
 
     return () => observer.disconnect();
   }, []);
+
+  // Derive message count for effect dependencies
+  const messageCount = currentRoomId
+    ? Array.isArray(currentRoomMessages)
+      ? currentRoomMessages.length
+      : 0
+    : messages.length;
+
+  // Measure scrollbar width of the chat messages scroller and expose as CSS var --sbw on chat root
+  useEffect(() => {
+    const root = chatRootRef.current;
+    const container = messagesContainerRef.current;
+    if (!root || !container) return;
+
+    let scroller: HTMLElement | null = null;
+
+    const findScroller = (): HTMLElement | null => {
+      const elements = container.querySelectorAll<HTMLElement>("*");
+      for (const el of elements) {
+        const style = window.getComputedStyle(el);
+        if (
+          (style.overflowY === "auto" || style.overflowY === "scroll") &&
+          el.clientHeight > 0 &&
+          el.scrollHeight > el.clientHeight + 1
+        ) {
+          return el;
+        }
+      }
+      return null;
+    };
+
+    const update = () => {
+      if (!root) return;
+      if (!scroller) scroller = findScroller();
+      if (scroller) {
+        const sbw = scroller.offsetWidth - scroller.clientWidth;
+        root.style.setProperty("--sbw", `${Math.max(0, sbw)}px`);
+      } else {
+        root.style.setProperty("--sbw", "0px");
+      }
+    };
+
+    update();
+
+    const resizeObs = new ResizeObserver(() => update());
+    const mutationObs = new MutationObserver(() => update());
+    resizeObs.observe(container);
+    if (scroller) resizeObs.observe(scroller);
+    mutationObs.observe(container, { childList: true, subtree: true });
+    window.addEventListener("resize", update);
+
+    return () => {
+      resizeObs.disconnect();
+      mutationObs.disconnect();
+      window.removeEventListener("resize", update);
+    };
+    // Re-evaluate when room changes or message count changes (structure might swap)
+  }, [currentRoomId, messageCount]);
 
   // Automatically show sidebar when switching from narrow to wide
   const prevFrameNarrowRef = useRef(isFrameNarrow);
@@ -382,13 +445,52 @@ export function ChatsAppComponent({
     setIsNewRoomDialogOpen(true);
   }, []);
 
+  const currentTheme = useThemeStore((state) => state.current);
+  const isXpTheme = currentTheme === "xp" || currentTheme === "win98";
+  const isWindowsLegacyTheme = isXpTheme;
+  const isMacTheme = currentTheme === "macosx";
+
+  const menuBar = (
+    <ChatsMenuBar
+      onClose={onClose}
+      onShowHelp={() => setIsHelpDialogOpen(true)}
+      onShowAbout={() => setIsAboutDialogOpen(true)}
+      onClearChats={() => setIsClearDialogOpen(true)}
+      onSaveTranscript={handleSaveTranscript}
+      onSetUsername={promptSetUsername}
+      onToggleSidebar={toggleSidebarVisibility}
+      isSidebarVisible={sidebarVisibleBool} // Pass boolean
+      onAddRoom={promptAddRoom}
+      rooms={rooms}
+      currentRoom={currentRoom ?? null}
+      onRoomSelect={(room) => handleRoomSelectWithScroll(room ? room.id : null)}
+      onIncreaseFontSize={handleIncreaseFontSize}
+      onDecreaseFontSize={handleDecreaseFontSize}
+      onResetFontSize={handleResetFontSize}
+      username={username}
+      authToken={authToken} // Pass authToken to ChatsMenuBar
+      onVerifyToken={promptVerifyToken}
+      isVerifyDialogOpen={isVerifyDialogOpen}
+      setVerifyDialogOpen={setVerifyDialogOpen}
+      verifyPasswordInput={verifyPasswordInput}
+      setVerifyPasswordInput={setVerifyPasswordInput}
+      verifyUsernameInput={verifyUsernameInput}
+      setVerifyUsernameInput={setVerifyUsernameInput}
+      isVerifyingToken={isVerifyingToken}
+      verifyError={verifyError}
+      handleVerifyTokenSubmit={handleVerifyTokenSubmit}
+      onLogout={logout}
+    />
+  );
+
   if (!isWindowOpen) return null;
 
   // Explicitly type the array using the local DisplayMessage interface
   const currentMessagesToDisplay: DisplayMessage[] = currentRoomId
-    ? currentRoomMessages.map((msg: AppChatMessage) => ({
-        // Use AppChatMessage here
-        id: msg.id,
+    ? currentRoomMessagesLimited.map((msg: AppChatMessage) => ({
+        // For room messages, use clientId (if present) for stable rendering key
+        id: msg.clientId || msg.id,
+        serverId: msg.id,
         role: msg.username === username ? "user" : "human",
         content: msg.content,
         createdAt: new Date(msg.timestamp), // Ensure this is a Date object
@@ -403,38 +505,7 @@ export function ChatsAppComponent({
 
   return (
     <>
-      <ChatsMenuBar
-        onClose={onClose}
-        onShowHelp={() => setIsHelpDialogOpen(true)}
-        onShowAbout={() => setIsAboutDialogOpen(true)}
-        onClearChats={() => setIsClearDialogOpen(true)}
-        onSaveTranscript={handleSaveTranscript}
-        onSetUsername={promptSetUsername}
-        onToggleSidebar={toggleSidebarVisibility}
-        isSidebarVisible={sidebarVisibleBool} // Pass boolean
-        onAddRoom={promptAddRoom}
-        rooms={rooms}
-        currentRoom={currentRoom ?? null}
-        onRoomSelect={(room) =>
-          handleRoomSelectWithScroll(room ? room.id : null)
-        }
-        onIncreaseFontSize={handleIncreaseFontSize}
-        onDecreaseFontSize={handleDecreaseFontSize}
-        onResetFontSize={handleResetFontSize}
-        username={username}
-        authToken={authToken} // Pass authToken to ChatsMenuBar
-        onVerifyToken={promptVerifyToken}
-        isVerifyDialogOpen={isVerifyDialogOpen}
-        setVerifyDialogOpen={setVerifyDialogOpen}
-        verifyPasswordInput={verifyPasswordInput}
-        setVerifyPasswordInput={setVerifyPasswordInput}
-        verifyUsernameInput={verifyUsernameInput}
-        setVerifyUsernameInput={setVerifyUsernameInput}
-        isVerifyingToken={isVerifyingToken}
-        verifyError={verifyError}
-        handleVerifyTokenSubmit={handleVerifyTokenSubmit}
-        onLogout={logout}
-      />
+      {!isXpTheme && isForeground && menuBar}
       <WindowFrame
         title={
           currentRoom
@@ -451,8 +522,14 @@ export function ChatsAppComponent({
         onNavigateNext={onNavigateNext}
         onNavigatePrevious={onNavigatePrevious}
         isShaking={isShaking}
+        menuBar={isXpTheme ? menuBar : undefined}
       >
-        <div ref={containerRef} className="relative h-full w-full">
+        <div
+          ref={containerRef}
+          className={`relative h-full w-full ${
+            isWindowsLegacyTheme ? "border-t border-[#919b9c]" : ""
+          }`}
+        >
           {/* Mobile sidebar overlay with framer-motion 3D animations */}
           <AnimatePresence>
             {sidebarVisibleBool && isFrameNarrow && (
@@ -548,7 +625,28 @@ export function ChatsAppComponent({
             {/* Chat area */}
             <div className="relative flex flex-col flex-1 h-full bg-white/85">
               {/* Mobile chat title bar */}
-              <div className="sticky top-0 z-10 flex items-center justify-between px-2 py-1 bg-neutral-200/90 backdrop-blur-lg border-b border-black">
+              <div
+                className={`sticky top-0 z-10 flex items-center justify-between px-2 py-1 border-b ${
+                  // Layer pinstripes with semi-transparent white via backgroundImage for macOS
+                  isMacTheme ? "" : "bg-neutral-200/90 backdrop-blur-lg"
+                } ${
+                  isWindowsLegacyTheme
+                    ? "border-[#919b9c]"
+                    : isMacTheme
+                    ? ""
+                    : "border-black"
+                }`}
+                style={
+                  isMacTheme
+                    ? {
+                        backgroundImage: "var(--os-pinstripe-window)",
+                        opacity: 0.95,
+                        borderBottom:
+                          "var(--os-metrics-titlebar-border-width, 1px) solid var(--os-color-titlebar-border-inactive, rgba(0, 0, 0, 0.2))",
+                      }
+                    : undefined
+                }
+              >
                 <div className="flex items-center">
                   <Button
                     variant="ghost"
@@ -612,9 +710,16 @@ export function ChatsAppComponent({
               </div>
 
               {/* Scrollable messages under header */}
-              <div className="absolute inset-0 flex flex-col z-0">
+              <div
+                ref={chatRootRef}
+                data-chat-root
+                className="absolute inset-0 flex flex-col z-0"
+              >
                 {/* Chat Messages Area - will scroll under header */}
-                <div className="flex-1 overflow-hidden">
+                <div
+                  className="flex-1 overflow-hidden"
+                  ref={messagesContainerRef}
+                >
                   <ChatMessages
                     key={currentRoomId || "ryo"}
                     messages={currentMessagesToDisplay}
@@ -629,6 +734,14 @@ export function ChatsAppComponent({
                     roomId={currentRoomId ?? undefined}
                     isAdmin={isAdmin}
                     username={username || undefined}
+                    onMessageDeleted={(deletedId) => {
+                      if (currentRoomId) {
+                        // Optimistically remove locally; realtime event will reconcile
+                        useChatsStore
+                          .getState()
+                          .removeMessageFromRoom(currentRoomId, deletedId);
+                      }
+                    }}
                     fontSize={fontSize}
                     scrollToBottomTrigger={scrollToBottomTrigger}
                     highlightSegment={highlightSegment}
@@ -637,18 +750,35 @@ export function ChatsAppComponent({
                   />
                 </div>
                 {/* Input Area or Create Account Prompt */}
-                <div className="absolute bottom-0 z-10 w-full p-2">
+                <div
+                  className="absolute bottom-0 left-0 z-10 p-2"
+                  style={{ width: "calc(100% - var(--sbw, 0px))" }}
+                >
                   {/* Show "Create Account" button in two cases:
                       1. In a chat room without username
                       2. In @ryo chat when rate limit is hit for anonymous users */}
                   {(currentRoomId && !username) ||
                   (!currentRoomId && needsUsername && !username) ? (
-                    <Button
-                      onClick={promptSetUsername}
-                      className="w-full h-9 font-geneva-12 text-[12px] bg-orange-600 text-white hover:bg-orange-700 transition-all duration-200"
-                    >
-                      {"Login to Chat"}
-                    </Button>
+                    isMacTheme ? (
+                      <Button
+                        variant="secondary"
+                        onClick={promptSetUsername}
+                        className="w-full !h-9 !rounded-full orange"
+                      >
+                        {"Login to Chat"}
+                      </Button>
+                    ) : (
+                      <Button
+                        onClick={promptSetUsername}
+                        className={`w-full h-9 font-geneva-12 text-[12px] ${
+                          isXpTheme
+                            ? "text-black"
+                            : "bg-orange-600 text-white hover:bg-orange-700 transition-all duration-200"
+                        }`}
+                      >
+                        {"Login to Chat"}
+                      </Button>
+                    )
                   ) : (
                     // AI Chat or in a room with username set
                     (() => {

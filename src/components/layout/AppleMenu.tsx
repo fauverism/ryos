@@ -11,6 +11,9 @@ import { AboutFinderDialog } from "@/components/dialogs/AboutFinderDialog";
 import { AnyApp } from "@/apps/base/types";
 import { AppId } from "@/config/appRegistry";
 import { useLaunchApp } from "@/hooks/useLaunchApp";
+import { useThemeStore } from "@/stores/useThemeStore";
+import { cn } from "@/lib/utils";
+import { ThemedIcon } from "@/components/shared/ThemedIcon";
 
 interface AppleMenuProps {
   apps: AnyApp[];
@@ -19,6 +22,8 @@ interface AppleMenuProps {
 export function AppleMenu({ apps }: AppleMenuProps) {
   const [aboutFinderOpen, setAboutFinderOpen] = useState(false);
   const launchApp = useLaunchApp();
+  const currentTheme = useThemeStore((state) => state.current);
+  const isMacOsxTheme = currentTheme === "macosx";
 
   const handleAppClick = (appId: string) => {
     // Simply launch the app - the instance system will handle focus if already open
@@ -32,9 +37,21 @@ export function AppleMenu({ apps }: AppleMenuProps) {
           <Button
             variant="ghost"
             size="default"
-            className="h-6 text-md px-3 py-1 border-none hover:bg-gray-200 active:bg-gray-900 active:text-white focus-visible:ring-0"
+            className={cn(
+              "h-6 px-3 py-1 border-none hover:bg-black/10 active:bg-black/20 focus-visible:ring-0",
+              isMacOsxTheme ? "text-xl px-1" : "text-md"
+            )}
+            style={{ color: "inherit" }}
           >
-            
+            {isMacOsxTheme ? (
+              <ThemedIcon
+                name="apple.png"
+                alt="Apple Menu"
+                style={{ width: 30, height: 30 }}
+              />
+            ) : (
+              "\uf8ff" // 
+            )}
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" sideOffset={1} className="px-0">
@@ -56,9 +73,9 @@ export function AppleMenu({ apps }: AppleMenuProps) {
                   {app.icon}
                 </div>
               ) : (
-                <img
-                  src={app.icon.src}
-                  alt=""
+                <ThemedIcon
+                  name={app.icon.src}
+                  alt={app.name}
                   className="w-4 h-4 [image-rendering:pixelated]"
                 />
               )}

@@ -1,4 +1,13 @@
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+} from "@/components/ui/dialog";
+import { useThemeStore } from "@/stores/useThemeStore";
+import { cn } from "@/lib/utils";
+import { ThemedIcon } from "@/components/shared/ThemedIcon";
 
 interface AboutDialogProps {
   isOpen: boolean;
@@ -20,49 +29,93 @@ export function AboutDialog({
   onOpenChange,
   metadata,
 }: AboutDialogProps) {
+  const currentTheme = useThemeStore((state) => state.current);
+  const isXpTheme = currentTheme === "xp" || currentTheme === "win98";
+
+  const dialogContent = (
+    <div className="flex flex-col items-center justify-center space-y-2 py-8">
+      <div>
+        <ThemedIcon
+          name={metadata.icon}
+          alt="App Icon"
+          className="w-12 h-12 mx-auto [image-rendering:pixelated]"
+        />
+      </div>
+      <div
+        className={cn(
+          "space-y-0 text-center",
+          isXpTheme
+            ? "font-['Pixelated_MS_Sans_Serif',Arial] text-[11px]"
+            : "font-geneva-12 text-[10px]"
+        )}
+      >
+        <div
+          className={cn(
+            "!text-3xl font-medium",
+            isXpTheme
+              ? "font-['Trebuchet MS'] !text-[17px]"
+              : "font-apple-garamond"
+          )}
+        >
+          {metadata.name}
+        </div>
+        <p className="text-gray-500 mb-2">Version {metadata.version}</p>
+        <p>
+          Made by{" "}
+          <a
+            href={metadata.creator.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-blue-500 hover:underline"
+          >
+            {metadata.creator.name}
+          </a>
+        </p>
+        <p>
+          <a
+            href={metadata.github}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-blue-500 hover:underline"
+          >
+            Open in GitHub
+          </a>
+        </p>
+      </div>
+    </div>
+  );
+
   return (
     <Dialog open={isOpen} onOpenChange={onOpenChange}>
-      <DialogContent className="bg-system7-window-bg border-2 border-black rounded-lg shadow-[2px_2px_0px_0px_rgba(0,0,0,0.5)] max-w-[280px]">
-        <DialogHeader>
-          <DialogTitle className="font-normal text-[16px]">About</DialogTitle>
-          <DialogDescription className="sr-only">Information about the application</DialogDescription>
-        </DialogHeader>
-        <div className="space-y-2 text-center p-4 pb-8">
-          <div>
-            <img
-              src={metadata.icon}
-              alt="App Icon"
-              className="w-12 h-12 mx-auto [image-rendering:pixelated]"
-            />
-          </div>
-          <div className="space-y-0 font-geneva-12 text-[10px]">
-            <div className="text-2xl font-medium font-apple-garamond">
-              {metadata.name}
+      <DialogContent
+        className={cn("max-w-[280px]", isXpTheme && "p-0 overflow-hidden")}
+        style={isXpTheme ? { fontSize: "11px" } : undefined}
+      >
+        {isXpTheme ? (
+          <>
+            <DialogHeader>About</DialogHeader>
+            <div className={`window-body ${isXpTheme ? "p-2 px-4" : "p-4"}`}>
+              {dialogContent}
             </div>
-            <p className="text-gray-500">Version {metadata.version}</p>
-            <p>
-              Made by{" "}
-              <a
-                href={metadata.creator.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-blue-500 hover:underline"
-              >
-                {metadata.creator.name}
-              </a>
-            </p>
-            <p>
-              <a
-                href={metadata.github}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-blue-500 hover:underline"
-              >
-                Open in GitHub
-              </a>
-            </p>
-          </div>
-        </div>
+          </>
+        ) : currentTheme === "macosx" ? (
+          <>
+            <DialogHeader>About</DialogHeader>
+            {dialogContent}
+          </>
+        ) : (
+          <>
+            <DialogHeader>
+              <DialogTitle className="font-normal text-[16px]">
+                About
+              </DialogTitle>
+              <DialogDescription className="sr-only">
+                Information about the application
+              </DialogDescription>
+            </DialogHeader>
+            {dialogContent}
+          </>
+        )}
       </DialogContent>
     </Dialog>
   );

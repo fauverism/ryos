@@ -39,8 +39,8 @@ export const appMetadata = {
   name: "Control Panels",
   version: "1.0.0",
   creator: {
-    name: "System",
-    url: "https://github.com/ryokun6",
+    name: "Ryo Lu",
+    url: "https://ryo.lu",
   },
   github: "https://github.com/ryokun6/ryos",
   icon: "/icons/control-panels/appearance-manager/app.png",
