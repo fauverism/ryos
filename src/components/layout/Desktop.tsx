@@ -16,6 +16,9 @@ import { STORES } from "@/utils/indexedDB";
 import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
 import { useTranslation } from "react-i18next";
 import { getTranslatedAppName } from "@/utils/i18n";
+import { useStickiesStore } from "@/stores/useStickiesStore";
+import { StickyNoteComponent } from "@/apps/stickies/components/StickyNote";
+import { STICKY_COLORS } from "@/apps/stickies/types";
 
 interface DesktopStyles {
   backgroundImage?: string;
@@ -64,6 +67,9 @@ export function Desktop({
   // Get trash icon (updates automatically when trash state changes)
   const allItems = useFilesStore((state) => state.items);
   const trashIcon = fileStore.getItem("/Trash")?.icon || "/icons/trash-empty.png";
+
+  // Get stickies from global store
+  const { stickies, createSticky, updateSticky, deleteSticky, changeStickyColor, focusedStickyId, setFocusedStickyId } = useStickiesStore();
 
   // Define the default order for desktop shortcuts
   const defaultShortcutOrder: AppId[] = [
@@ -647,7 +653,34 @@ export function Desktop({
       onDrop={handleDrop}
       style={finalStyles}
       {...longPressHandlers}
+      onDoubleClick={(e) => {
+        // Create a new sticky on double-click (but not on icons)
+        if (e.target === e.currentTarget || (e.target as HTMLElement).closest('[data-desktop-icon="true"]')) {
+          return;
+        }
+        const rect = e.currentTarget.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const y = e.clientY - rect.top;
+        const colorIndex = stickies.length % STICKY_COLORS.length;
+        createSticky(STICKY_COLORS[colorIndex], { x, y });
+      }}
     >
+      {/* Render desktop stickies - z-index 0 to be above desktop (z-[-1]) but below windows (z-[1+]) */}
+      {stickies.map((sticky, index) => {
+        // Use z-index 0 for stickies (above desktop z-[-1], below windows z-[1+])
+        const zIndex = sticky.id === focusedStickyId ? 1000 + stickies.length : 100 + index;
+        return (
+          <StickyNoteComponent
+            key={sticky.id}
+            sticky={sticky}
+            onUpdate={updateSticky}
+            onDelete={deleteSticky}
+            onColorChange={changeStickyColor}
+            zIndex={zIndex}
+            onFocus={() => setFocusedStickyId(sticky.id)}
+          />
+        );
+      })}
       <video
         ref={videoRef}
         className="absolute inset-0 w-full h-full object-cover z-[-10]"

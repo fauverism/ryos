@@ -1,12 +1,11 @@
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback } from "react";
 import { AppProps } from "@/apps/base/types";
 import { WindowFrame } from "@/components/layout/WindowFrame";
 import { StickiesMenuBar } from "./StickiesMenuBar";
-import { StickyNoteComponent } from "./StickyNote";
 import { HelpDialog } from "@/components/dialogs/HelpDialog";
 import { AboutDialog } from "@/components/dialogs/AboutDialog";
 import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
-import { useStickiesState } from "../hooks/useStickiesState";
+import { useStickiesStore } from "@/stores/useStickiesStore";
 import { useTranslatedHelpItems } from "@/hooks/useTranslatedHelpItems";
 import { useThemeStore } from "@/stores/useThemeStore";
 import { getTranslatedAppName } from "@/utils/i18n";
@@ -28,45 +27,25 @@ export function StickiesAppComponent({
   const [isHelpDialogOpen, setIsHelpDialogOpen] = useState(false);
   const [isAboutDialogOpen, setIsAboutDialogOpen] = useState(false);
   const [isDeleteAllDialogOpen, setIsDeleteAllDialogOpen] = useState(false);
-  const [focusedStickyId, setFocusedStickyId] = useState<string | null>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
   const currentTheme = useThemeStore((state) => state.current);
   const isXpTheme = currentTheme === "xp" || currentTheme === "win98";
 
   const {
     stickies,
     createSticky,
-    updateSticky,
     deleteSticky,
-    changeStickyColor,
-  } = useStickiesState(instanceId);
+  } = useStickiesStore();
 
   const handleCreateNote = useCallback(() => {
     // Cycle through colors for variety
     const colorIndex = stickies.length % STICKY_COLORS.length;
-    const newId = createSticky(STICKY_COLORS[colorIndex]);
-    setFocusedStickyId(newId);
+    createSticky(STICKY_COLORS[colorIndex]);
   }, [stickies.length, createSticky]);
 
   const handleDeleteAll = useCallback(() => {
     stickies.forEach((sticky) => deleteSticky(sticky.id));
     setIsDeleteAllDialogOpen(false);
   }, [stickies, deleteSticky]);
-
-  const handleFocusSticky = useCallback((id: string) => {
-    setFocusedStickyId(id);
-  }, []);
-
-  // Get z-index for each sticky (focused one on top)
-  const getZIndex = useCallback(
-    (id: string, index: number) => {
-      if (id === focusedStickyId) {
-        return 1000 + stickies.length;
-      }
-      return 10 + index;
-    },
-    [focusedStickyId, stickies.length]
-  );
 
   const menuBar = (
     <StickiesMenuBar
@@ -93,46 +72,26 @@ export function StickiesAppComponent({
         onNavigateNext={onNavigateNext}
         onNavigatePrevious={onNavigatePrevious}
         menuBar={isXpTheme ? menuBar : undefined}
-        transparentBackground={true}
         windowConstraints={{
-          minWidth: 400,
-          minHeight: 300,
+          minWidth: 300,
+          minHeight: 200,
         }}
       >
-        <div
-          ref={containerRef}
-          className="w-full h-full relative overflow-auto bg-transparent"
-          style={{
-            background: currentTheme === "macosx" 
-              ? "transparent" 
-              : "rgba(0, 0, 0, 0.05)",
-            minHeight: "100%",
-            minWidth: "100%",
-          }}
-          onClick={(e) => {
-            // Create a new note when clicking on empty space
-            if (containerRef.current && e.target === containerRef.current) {
-              handleCreateNote();
-            }
-          }}
-        >
-          {stickies.length === 0 && (
-            <div className="absolute inset-0 flex items-center justify-center text-gray-400 text-sm pointer-events-none">
-              {t("apps.stickies.emptyMessage") || "Click anywhere to create a new note"}
+        <div className="w-full h-full p-6 flex flex-col items-center justify-center">
+          <div className="text-center space-y-4">
+            <h2 className="text-lg font-semibold">
+              {t("apps.stickies.controlPanel.title") || "Stickies Control Panel"}
+            </h2>
+            <p className="text-sm text-gray-600 dark:text-gray-400">
+              {t("apps.stickies.controlPanel.description") || 
+                "Your sticky notes appear on the desktop. Double-click the desktop to create a new note."}
+            </p>
+            <div className="mt-4 space-y-2">
+              <p className="text-xs text-gray-500">
+                {t("apps.stickies.controlPanel.noteCount") || "Total notes:"} {stickies.length}
+              </p>
+            </div>
           </div>
-          )}
-
-          {stickies.map((sticky, index) => (
-            <StickyNoteComponent
-              key={sticky.id}
-              sticky={sticky}
-              onUpdate={updateSticky}
-              onDelete={deleteSticky}
-              onColorChange={changeStickyColor}
-              zIndex={getZIndex(sticky.id, index)}
-              onFocus={() => handleFocusSticky(sticky.id)}
-            />
-          ))}
         </div>
 
         <HelpDialog

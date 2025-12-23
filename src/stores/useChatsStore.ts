@@ -973,17 +973,56 @@ export const useChatsStore = create<ChatsStoreState>()(
             const response = await fetch(
               `/api/chat-rooms?${queryParams.toString()}`
             );
+            
+            // Check if response is ok
             if (!response.ok) {
-              const errorData = await response.json().catch(() => ({
-                error: `HTTP error! status: ${response.status}`,
-              }));
+              // Try to parse error response as JSON, but handle non-JSON responses
+              let errorMessage = `HTTP error! status: ${response.status}`;
+              const contentType = response.headers.get("content-type");
+              if (contentType && contentType.includes("application/json")) {
+                try {
+                  const errorData = await response.json();
+                  errorMessage = errorData.error || errorMessage;
+                } catch {
+                  // If JSON parsing fails, use default error message
+                }
+              }
               return {
                 ok: false,
-                error: errorData.error || "Failed to fetch rooms",
+                error: errorMessage,
               };
             }
 
-            const data = await response.json();
+            // Check content type before parsing JSON
+            const contentType = response.headers.get("content-type");
+            if (!contentType || !contentType.includes("application/json")) {
+              const text = await response.text();
+              console.error("[ChatsStore] Non-JSON response:", text.substring(0, 200));
+              return {
+                ok: false,
+                error: "Server returned non-JSON response",
+              };
+            }
+
+            // Parse JSON response
+            let data;
+            try {
+              const text = await response.text();
+              if (!text || text.trim().length === 0) {
+                return {
+                  ok: false,
+                  error: "Empty response from server",
+                };
+              }
+              data = JSON.parse(text);
+            } catch (parseError) {
+              console.error("[ChatsStore] JSON parse error:", parseError);
+              return {
+                ok: false,
+                error: "Invalid JSON response from server",
+              };
+            }
+
             if (data.rooms && Array.isArray(data.rooms)) {
               // Normalize ordering via setRooms to enforce alphabetical sections
               get().setRooms(data.rooms);
