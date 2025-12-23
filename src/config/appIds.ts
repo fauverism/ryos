@@ -14,6 +14,7 @@ export const appIds = [
   "terminal",
   "applet-viewer",
   "control-panels",
+  "stickies",
 ] as const;
 
 export type AppId = (typeof appIds)[number];

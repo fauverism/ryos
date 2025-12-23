@@ -144,6 +144,10 @@ const LazyAppletViewerApp = createLazyComponent<AppletViewerInitialData>(
   () => import("@/apps/applet-viewer/components/AppletViewerAppComponent").then(m => ({ default: m.AppletViewerAppComponent }))
 );
 
+const LazyStickiesApp = createLazyComponent<unknown>(
+  () => import("@/apps/stickies/components/StickiesAppComponent").then(m => ({ default: m.StickiesAppComponent }))
+);
+
 // ============================================================================
 // APP METADATA (loaded eagerly - small)
 // ============================================================================
@@ -163,6 +167,7 @@ import { appMetadata as pcMetadata, helpItems as pcHelpItems } from "@/apps/pc";
 import { appMetadata as terminalMetadata, helpItems as terminalHelpItems } from "@/apps/terminal";
 import { appMetadata as appletViewerMetadata, helpItems as appletViewerHelpItems } from "@/apps/applet-viewer";
 import { appMetadata as controlPanelsMetadata, helpItems as controlPanelsHelpItems } from "@/apps/control-panels";
+import { appMetadata as stickiesMetadata, helpItems as stickiesHelpItems } from "@/apps/stickies";
 
 // ============================================================================
 // APP REGISTRY
@@ -370,6 +375,19 @@ export const appRegistry = {
       maxSize: { width: 365, height: 600 },
     } as WindowConstraints,
   } as BaseApp<ControlPanelsInitialData> & { windowConfig: WindowConstraints },
+  ["stickies"]: {
+    id: "stickies",
+    name: "Stickies",
+    icon: { type: "image", src: stickiesMetadata.icon },
+    description: "Create and manage sticky notes",
+    component: LazyStickiesApp,
+    helpItems: stickiesHelpItems,
+    metadata: stickiesMetadata,
+    windowConfig: {
+      defaultSize: { width: 800, height: 600 },
+      minSize: { width: 400, height: 300 },
+    } as WindowConstraints,
+  },
 } as const;
 
 // ============================================================================
